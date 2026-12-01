@@ -94,3 +94,85 @@ class TestOutputOrder:
             pq.ParquetFile(f).metadata.num_rows for f in self._invoke(raster, "-co")
         )
         assert 0 < compacted < full
+
+
+def _working_form(dggs: str, cells: list) -> list:
+    """The pipeline's working IDs for written ones, so a test can tell whether
+    the two forms order the same rows differently."""
+    if dggs == "rhp":
+        from rhealpixdggs.dggs import WGS84_003_OGC
+
+        return WGS84_003_OGC.indices_from_uint64(cells)
+    import dggal
+
+    grid = dggal.ISEA4R()
+    return [int(grid.getZoneFromTextID(c)) for c in cells]
+
+
+_WORLD = (-179.0, -85.0, 179.0, 85.0)
+
+# (dggs, resolution, parent resolution, cell ID form, raster bounds, the module
+# its backend needs)
+_RENDERED = [
+    # DGGAL writes a zone's index within its root as unpadded hex, so text
+    # order leaves integer order wherever that index changes length ("F"
+    # sorts after "10"): at a coarse level over a wide extent, as here
+    ("isea4r", 3, 0, "string", _WORLD, "dggal"),
+    ("rhp", 9, 4, "uint64", _BOUNDS, "rhealpixdggs"),
+]
+
+
+class TestRenderedOutputOrder:
+    """Backends whose written cell ID is a conversion of the working one, in a
+    form that can order differently: DGGAL's text IDs against its integers,
+    rHEALPix's integers against its index strings. Rows must be in the order of
+    what is written, or the cell ID column is not sorted and does not
+    delta-encode."""
+
+    @pytest.mark.parametrize(
+        "dggs,resolution,parent_res,cell_id,bounds,module",
+        _RENDERED,
+        ids=[f"{d}-{c}" for d, _, _, c, _, _ in _RENDERED],
+    )
+    @pytest.mark.parametrize("geo", [None, "polygon"], ids=["none", "polygon"])
+    @pytest.mark.parametrize("compact", [False, True], ids=["noco", "co"])
+    def test_rows_are_in_written_cell_id_order(
+        self,
+        tmp_path,
+        dggs,
+        resolution,
+        parent_res,
+        cell_id,
+        bounds,
+        module,
+        geo,
+        compact,
+    ):
+        pytest.importorskip(module)
+        raster = tmp_path / "uniform.tif"
+        make_raster(str(raster), bounds, _SIZE, pixel_value=42.0)
+        out = tmp_path / "out"
+        args = [dggs, str(raster), str(out), "-r", str(resolution)]
+        args += ["-pr", str(parent_res), "-j", "1", "--cell-id", cell_id]
+        args += ["--sample", "nn"]
+        if geo:
+            args += ["-g", geo]
+        if compact:
+            args += ["-co"]
+        result = CliRunner().invoke(cli, args, catch_exceptions=False)
+        assert result.exit_code == 0, result.output
+        files = _files(out)
+        assert files
+        column = f"{dggs}_{resolution:02d}"
+        orders_differ = False
+        for f in files:
+            cells = pq.read_table(f, columns=[column]).column(column).to_pylist()
+            assert cells == sorted(cells), f"{f} is not in cell ID order"
+            working = _working_form(dggs, cells)
+            orders_differ |= working != sorted(working)
+            expected = (
+                "DELTA_BINARY_PACKED" if cell_id == "uint64" else "DELTA_BYTE_ARRAY"
+            )
+            assert expected in _column_encodings(f)[column]
+        # otherwise sorting by the working form would have passed too
+        assert orders_differ, "this case does not tell the two orders apart"
