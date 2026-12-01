@@ -24,7 +24,7 @@ def indexer():
 def test_index_window_maps_empty_sentinel_to_na(indexer, monkeypatch):
     # cells_from_points returns "" for a point that no cell contains.
     monkeypatch.setattr(
-        rhpmod.WGS84_003,
+        rhpmod.WGS84_003_OGC,
         "cells_from_points",
         lambda u, v, res, plane: np.array(["", "Q333333"], dtype=object),
     )
@@ -44,7 +44,7 @@ def test_index_window_agrees_with_scalar_wrapper(indexer):
     wide = pd.DataFrame({"x": lons, "y": lats, "band_1": np.arange(50.0)})
     out = indexer._index_window(wide, resolution=8, parent_res=3)
     expected = [
-        rhpw.geo_to_rhp(la, lo, 8, plane=False)
+        rhpw.geo_to_rhp(la, lo, 8, plane=False, dggs=indexer.grid)
         for la, lo in zip(lats, lons, strict=True)
     ]
     assert list(out[indexer.index_col(8)]) == expected

@@ -12,6 +12,8 @@ class MaidenheadRasterIndexer(RasterIndexer):
     Provides integration for Maidenhead Locator System geocodes.
     """
 
+    LIBRARIES = ("maidenhead",)
+
     def _index_window(self, wide, resolution: int, parent_res: int):
         maidenhead = [
             mh.to_maiden(lat, lon, resolution)

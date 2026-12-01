@@ -21,6 +21,8 @@ class S2RasterIndexer(RasterIndexer):
     exceed int64, which is why the working type is unsigned.
     """
 
+    LIBRARIES = ("s2sphere",)
+
     CELL_ARROW_TYPE: pa.DataType = pa.uint64()
 
     def cells_to_string(self, cells) -> list:

@@ -567,6 +567,9 @@ class RasterIndexer(IRasterIndexer):
         compaction_map = {}
 
         for r in range(parent_res, resolution):
+            if not unprocessed_indices:
+                # everything merged at a coarser level; nothing left to group
+                break
             parent_cells = self.parent_cells(unprocessed_indices, r)
             parent_groups = df.loc[list(unprocessed_indices)].groupby(
                 list(parent_cells)

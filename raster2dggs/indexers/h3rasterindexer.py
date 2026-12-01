@@ -16,6 +16,8 @@ class H3RasterIndexer(RasterIndexer):
     only at the output boundary via cells_to_string.
     """
 
+    LIBRARIES = ("h3",)
+
     CELL_ARROW_TYPE: pa.DataType = pa.uint64()
 
     def cells_to_string(self, cells) -> list:
