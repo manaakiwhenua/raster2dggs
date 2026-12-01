@@ -1,5 +1,7 @@
 from collections.abc import Callable
+from importlib.metadata import PackageNotFoundError, version
 from numbers import Number
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -23,11 +25,80 @@ class IRasterIndexer:
     #: once, at the output boundary, unless the user asks for --cell-id uint64.
     CELL_ARROW_TYPE: pa.DataType = pa.string()
 
+    #: The grid indexed to when --grid is not given, for a backend that offers
+    #: several grids; None for a backend with one grid, which takes no --grid.
+    GRID_DEFAULT: str | None = None
+
+    #: Distribution names of the libraries this backend indexes with, for the
+    #: output's dataset metadata.
+    LIBRARIES: tuple[str, ...] = ()
+
+    #: What a compacted cell stands for, for the output's dataset metadata:
+    #: "children" where it is every child at each finer level, and how many
+    #: levels one compaction step merges.
+    COMPACTION_EXPANSION: str = "children"
+    COMPACTION_STEP: int = 1
+
     def __init__(self, dggs: str):
         """
         Value used across all child classes
         """
         self.dggs = dggs
+
+    @property
+    def has_uint64(self) -> bool:
+        """Whether --cell-id uint64 is available. True for every backend whose
+        working form is an integer; a string backend with an integer identifier
+        of its own overrides this and cells_to_uint64."""
+        return self.CELL_ARROW_TYPE == pa.uint64()
+
+    @property
+    def max_resolution(self) -> int | None:
+        """The finest resolution of the grid in use, where that depends on
+        --grid; None where the command's own range is the whole answer."""
+        return None
+
+    @property
+    def default_parent_offset(self) -> int | None:
+        """Levels between a cell and its partitioning parent, where that depends
+        on --grid; None where the command's own default applies."""
+        return None
+
+    def grid_metadata(self) -> dict[str, Any]:
+        """
+        What identifies this indexer's grid, for the output's dataset
+        metadata: its DGGRS codespace URI where one is registered, and the
+        grid's name where the backend has several.
+        """
+        return {"codespace": None, "grid": None}
+
+    def library_versions(self) -> dict[str, str | None]:
+        versions: dict[str, str | None] = {}
+        for name in self.LIBRARIES:
+            try:
+                versions[name] = version(name)
+            except PackageNotFoundError:
+                versions[name] = None
+        return versions
+
+    def cells_to_uint64(self, cells) -> np.ndarray:
+        """
+        Convert working-form cell IDs to the DGGS's uint64 output form. Identity
+        for backends whose working form is that integer.
+        """
+        if self.CELL_ARROW_TYPE != pa.uint64():
+            raise NotImplementedError(f"{self.dggs} has no integer cell form")
+        return np.asarray(self.cell_array(cells), dtype=np.uint64)
+
+    def cell_renderer(self, cell_id: str):
+        """
+        The conversion from working-form cell IDs to the --cell-id output form,
+        or None where the working form is already that form.
+        """
+        working_is_int = self.CELL_ARROW_TYPE == pa.uint64()
+        if cell_id == "uint64":
+            return None if working_is_int else self.cells_to_uint64
+        return self.cells_to_string if working_is_int else None
 
     @property
     def cell_pd_dtype(self) -> str:

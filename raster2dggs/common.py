@@ -39,6 +39,7 @@ from tqdm.dask import TqdmCallback
 import raster2dggs.constants as const
 import raster2dggs.histogram as histogram
 import raster2dggs.indexerfactory as idxfactory
+from raster2dggs import __version__
 from raster2dggs.interfaces import IRasterIndexer
 from raster2dggs.profiling import PROFILER
 from raster2dggs.transfers.assign_centers import _AssignCentersIndexer
@@ -81,6 +82,7 @@ def resolve_resolution_mode(
     raster_input,
     min_res: int,
     max_res: int,
+    grid: str | None = None,
 ) -> int:
     """
     Inspect the raster and return the integer resolution best matching the requested mode.
@@ -92,7 +94,8 @@ def resolve_resolution_mode(
     """
     import raster2dggs.indexerfactory as idxfactory
 
-    indexer = idxfactory.indexer_instance(dggs)
+    indexer = idxfactory.indexer_instance(dggs, grid)
+    max_res = min(max_res, indexer.max_resolution or max_res)
     pixel_area_m2, center_lat, center_lon = compute_pixel_area_m2(raster_input)
     LOGGER.info(
         "Resolution mode '%s': pixel area=%.2f m², raster centre=(%.4f°N, %.4f°E)",
@@ -371,6 +374,7 @@ def assemble_kwargs(
     hist_normalize: str = "none",
     cell_id: str = "string",
     use_mask: bool = True,
+    grid: str | None = None,
 ) -> dict:
     return {
         "compression": compression,
@@ -391,6 +395,7 @@ def assemble_kwargs(
         "hist_normalize": hist_normalize,
         "cell_id": cell_id,
         "use_mask": use_mask,
+        "grid": grid,
     }
 
 
@@ -432,20 +437,17 @@ def write_partition_as_geoparquet(
     partition_col_name: str,
     compression: str,
     schema: pa.Schema,
-    cells_to_string=None,
+    render_cells=None,
+    cell_dtype: str = "string",
 ) -> None:
     # Build shapely geometries for this partition. geom_func takes the working
-    # cell form (a whole batch of it), so geometry comes first and any string
-    # conversion after.
-    geoms = geom_func(pdf.index)
-    if cells_to_string is not None:
-        pdf = pdf.copy(deep=False)
-        pdf.index = pd.Index(
-            cells_to_string(pdf.index), name=pdf.index.name, dtype="string"
-        )
-        pdf[partition_col_name] = pd.Series(
-            cells_to_string(pdf[partition_col_name]), index=pdf.index, dtype="string"
-        )
+    # cell form (a whole batch of it), so geometry comes first and any
+    # conversion to the output form after.
+    geoms = np.asarray(geom_func(pdf.index), dtype=object)
+    if render_cells is not None:
+        pdf = _render_cells(pdf, render_cells, partition_col_name, cell_dtype)
+        order = np.argsort(pdf.index.to_numpy(), kind="stable")
+        pdf, geoms = pdf.iloc[order], geoms[order]
 
     # Compute GeoParquet 1.1.0 extras
     valid = [g for g in geoms if (g is not None and not g.is_empty)]
@@ -687,13 +689,95 @@ def _build_write_schema(
         )
     # The meta carries the working cell form; the written form follows
     # cell_type. Coercing a copy of the meta and letting from_pandas derive the
-    # fields keeps the schema identical to one built from text cells directly.
+    # fields keeps the schema identical to one built from cells of the written
+    # form directly.
     schema_meta = out_meta
-    if cell_type == pa.string() and str(out_meta.index.dtype) != "string":
+    written = "string" if cell_type == pa.string() else "uint64"
+    if str(out_meta.index.dtype) != written:
         schema_meta = out_meta.copy()
-        schema_meta.index = out_meta.index.astype("string")
-        schema_meta[partition_col] = schema_meta[partition_col].astype("string")
+        schema_meta.index = out_meta.index.astype(written)
+        schema_meta[partition_col] = schema_meta[partition_col].astype(written)
     return pa.Schema.from_pandas(schema_meta, preserve_index=True)
+
+
+def _transfer_metadata(kwargs: dict) -> dict[str, Any]:
+    """How values reached the cells, as the CLI names it."""
+    if kwargs.get("overlay") is not None:
+        return {"strategy": "overlay", "method": str(kwargs["overlay"])}
+    if kwargs.get("sample") is not None:
+        return {"strategy": "sample", "method": str(kwargs["sample"])}
+    method = str(kwargs.get("point") or const.OutputSchema.VALUE)
+    transfer: dict[str, Any] = {"strategy": "point", "method": method}
+    if method == const.OutputSchema.VALUE:
+        # several pixels in one cell are combined by these, in column order
+        aggfuncs = kwargs.get("aggfuncs") or [("mean", "mean")]
+        transfer["aggregation"] = [name for name, _ in aggfuncs]
+    return transfer
+
+
+def _dataset_metadata(
+    indexer: IRasterIndexer, resolution: int, parent_res: int, kwargs: dict
+) -> dict[str, Any]:
+    """
+    What the output's cell IDs mean, written as the Parquet schema metadata
+    key "dggrs" in every file: the grid (its DGGRS codespace URI where one
+    is registered), the resolutions, how values were transferred, and the
+    versions that produced them. An identifier is only meaningful with its
+    grid, and nothing else in the dataset says which grid that is. The keys
+    shared with vector2dggs have its names and meanings.
+    """
+    compact = bool(kwargs.get("compact", False))
+    return {
+        "dggs": indexer.dggs,
+        "cell_column": indexer.index_col(resolution),
+        "parent_column": indexer.partition_col(parent_res),
+        "resolution": int(resolution),
+        "parent_resolution": int(parent_res),
+        "transfer": _transfer_metadata(kwargs),
+        "compact": compact,
+        "compaction": (
+            {"expansion": indexer.COMPACTION_EXPANSION, "step": indexer.COMPACTION_STEP}
+            if compact
+            else None
+        ),
+        "cell_id": str(kwargs.get("cell_id", const.CellId.STRING)),
+        **indexer.grid_metadata(),
+        "libraries": indexer.library_versions(),
+        "raster2dggs": __version__,
+    }
+
+
+def _with_dataset_metadata(schema: pa.Schema, metadata: dict[str, Any]) -> pa.Schema:
+    """The "dggrs" schema key, and the grid on each cell column's field."""
+    field_meta = {
+        "dggrs": metadata["codespace"] or metadata["grid"] or metadata["dggs"],
+        "dggs": metadata["dggs"],
+    }
+    resolutions = {
+        metadata["cell_column"]: metadata["resolution"],
+        metadata["parent_column"]: metadata["parent_resolution"],
+    }
+    fields = [
+        (
+            field.with_metadata(
+                {
+                    **(field.metadata or {}),
+                    **{k.encode(): v.encode() for k, v in field_meta.items()},
+                    b"resolution": str(resolutions[field.name]).encode(),
+                }
+            )
+            if field.name in resolutions
+            else field
+        )
+        for field in schema
+    ]
+    return pa.schema(
+        fields,
+        metadata={
+            **(schema.metadata or {}),
+            b"dggrs": json.dumps(metadata).encode("utf-8"),
+        },
+    )
 
 
 def _write_output(
@@ -706,7 +790,8 @@ def _write_output(
     overwrite: bool,
     write_schema: pa.Schema,
     indexer: IRasterIndexer,
-    cells_to_string=None,
+    render_cells=None,
+    cell_dtype: str = "string",
 ) -> None:
     if geo:
         delayed_parts = ddf.to_delayed()
@@ -721,7 +806,8 @@ def _write_output(
                 partition_col,
                 compression,
                 write_schema,
-                cells_to_string,
+                render_cells,
+                cell_dtype,
             )
             for part in delayed_parts
         ]
@@ -805,18 +891,32 @@ def _read_stage1_by_parent(
         )
 
 
-def _cells_frame_to_string(
-    pdf: pd.DataFrame, indexer: IRasterIndexer, partition_col: str
+def _render_cells(
+    pdf: pd.DataFrame, render, partition_col: str, dtype: str
 ) -> pd.DataFrame:
-    """Convert a partition's working-form cell index and parent column to strings."""
+    """A partition with its working-form cell index and parent column converted
+    to the output form by ``render``, as ``dtype`` ("string" or "uint64")."""
+
+    def as_output(cells):
+        values = render(cells)
+        # An explicit uint64 array: pandas infers int64 from Python ints, which
+        # overflows for identifiers that use the top bit.
+        return np.asarray(values, dtype=np.uint64) if dtype == "uint64" else values
+
     pdf = pdf.copy(deep=False)
-    pdf.index = pd.Index(
-        indexer.cells_to_string(pdf.index), name=pdf.index.name, dtype="string"
-    )
-    pdf[partition_col] = pd.Series(
-        indexer.cells_to_string(pdf[partition_col]), index=pdf.index, dtype="string"
-    )
+    index = pd.Index(as_output(pdf.index), name=pdf.index.name, dtype=dtype)
+    parents = as_output(pdf[partition_col])
+    pdf.index = index
+    pdf[partition_col] = pd.Series(parents, index=index, dtype=dtype)
     return pdf
+
+
+def _render_cells_sorted(
+    pdf: pd.DataFrame, render, partition_col: str, dtype: str
+) -> pd.DataFrame:
+    """_render_cells, with rows in order of the output form: a rendering need
+    not preserve the working form's order."""
+    return _sort_by_cell(_render_cells(pdf, render, partition_col, dtype))
 
 
 def _stage2_scheduler(jobs: int) -> dict:
@@ -875,17 +975,12 @@ def address_boundary_issues(
     transfer = kwargs.get("transfer", const.Transfer.ASSIGN_CENTERS)
     decimals = kwargs.get("decimals")
     aggfuncs = kwargs.get("aggfuncs", [("mean", "mean")])
-    # String output needs a conversion for backends that carry integers
-    # internally; for string backends it is already the working form.
-    emit_string = (
-        kwargs.get("cell_id", const.CellId.STRING) == const.CellId.STRING
-        and indexer.CELL_ARROW_TYPE != pa.string()
-    )
-    output_cell_type = (
-        pa.string()
-        if kwargs.get("cell_id", const.CellId.STRING) == const.CellId.STRING
-        else indexer.CELL_ARROW_TYPE
-    )
+    # The conversion from the working cell form to the requested output form,
+    # or None where they are the same.
+    cell_id = kwargs.get("cell_id", const.CellId.STRING)
+    render_cells = indexer.cell_renderer(cell_id)
+    output_cell_dtype = "string" if cell_id == const.CellId.STRING else "uint64"
+    output_cell_type = pa.string() if output_cell_dtype == "string" else pa.uint64()
 
     out_meta, tqdm_label = _build_output_meta(
         transfer=transfer,
@@ -935,14 +1030,20 @@ def address_boundary_issues(
         # being adjacent, and compaction's output order is arbitrary.
         ddf = ddf.map_partitions(_sort_by_cell, meta=out_meta)
 
-        if emit_string and not kwargs["geo"]:
+        if render_cells is not None and not kwargs["geo"]:
             # The GeoParquet path converts inside its writer instead, after
             # geometries have been built from the working form.
-            string_meta = out_meta.copy()
-            string_meta.index = out_meta.index.astype("string")
-            string_meta[partition_col] = string_meta[partition_col].astype("string")
+            rendered_meta = out_meta.copy()
+            rendered_meta.index = out_meta.index.astype(output_cell_dtype)
+            rendered_meta[partition_col] = rendered_meta[partition_col].astype(
+                output_cell_dtype
+            )
             ddf = ddf.map_partitions(
-                _cells_frame_to_string, indexer, partition_col, meta=string_meta
+                _render_cells_sorted,
+                render_cells,
+                partition_col,
+                output_cell_dtype,
+                meta=rendered_meta,
             )
 
         hist_spec = kwargs.get("hist_spec")
@@ -975,6 +1076,10 @@ def address_boundary_issues(
                 }
             )
 
+        write_schema = _with_dataset_metadata(
+            write_schema, _dataset_metadata(indexer, resolution, parent_res, kwargs)
+        )
+
         _write_output(
             ddf,
             output=output,
@@ -984,7 +1089,8 @@ def address_boundary_issues(
             overwrite=kwargs["overwrite"],
             write_schema=write_schema,
             indexer=indexer,
-            cells_to_string=indexer.cells_to_string if emit_string else None,
+            render_cells=render_cells,
+            cell_dtype=output_cell_dtype,
         )
 
     LOGGER.debug("Stage 2 (aggregation) complete")
@@ -1167,7 +1273,8 @@ def _setup_stage1_worker(cfg: dict) -> None:
     # .get: cfg is internal, and callers building it by hand predate use_mask.
     use_mask = cfg.get("use_mask", True)
     apply_mask = use_mask and _needs_mask_read(src, cfg["selected_indices"])
-    indexer = idxfactory.indexer_instance(cfg["dggs"])
+    # .get: cfg is internal, and callers building it by hand predate grid.
+    indexer = idxfactory.indexer_instance(cfg["dggs"], cfg.get("grid"))
     write_result = _ParquetWriter(
         tmpdir=cfg["tmpdir"],
         partition_col=indexer.partition_col(cfg["parent_res"]),
@@ -1365,7 +1472,7 @@ def initial_index(
     kwargs = {**kwargs, **internal}
     kwargs["hist_spec"] = _build_histogram_spec(kwargs)
 
-    indexer = idxfactory.indexer_instance(dggs)
+    indexer = idxfactory.indexer_instance(dggs, kwargs.get("grid"))
 
     if (
         kwargs["transfer"] in {const.Transfer.SAMPLE, *const.OVERLAY_TRANSFER_KEYS}
@@ -1378,12 +1485,12 @@ def initial_index(
 
     if (
         kwargs.get("cell_id", const.CellId.STRING) == const.CellId.UINT64
-        and indexer.CELL_ARROW_TYPE == pa.string()
+        and not indexer.has_uint64
     ):
         raise click.UsageError(
             f"--cell-id uint64: the {dggs!r} DGGS has no integer cell form "
-            f"(its cell IDs are strings such as geohashes or rHEALPix addresses), "
-            f"or integer support has not been implemented for it yet."
+            f"(its cell IDs are strings such as geohashes or Maidenhead "
+            f"locators), or integer support has not been implemented for it yet."
         )
 
     LOGGER.info(
@@ -1492,6 +1599,7 @@ def initial_index(
                 cfg = {
                     "raster_input": str(raster_input),
                     "dggs": dggs,
+                    "grid": kwargs.get("grid"),
                     "resolution": resolution,
                     "parent_res": parent_res,
                     "selected_indices": tuple(selected_indices),

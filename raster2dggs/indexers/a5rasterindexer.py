@@ -40,6 +40,8 @@ class A5RasterIndexer(RasterIndexer):
     the output boundary via cells_to_string.
     """
 
+    LIBRARIES = ("pya5",)
+
     CELL_ARROW_TYPE: pa.DataType = pa.uint64()
 
     @_locked

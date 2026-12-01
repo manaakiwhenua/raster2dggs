@@ -12,6 +12,8 @@ class GeohashRasterIndexer(RasterIndexer):
     Provides integration for the Geohash geocode system.
     """
 
+    LIBRARIES = ("python-geohash",)
+
     def _index_window(self, wide, resolution: int, parent_res: int):
         geohash = [
             gh.encode(lat, lon, precision=resolution)
