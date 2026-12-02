@@ -28,7 +28,13 @@ _REGION = (160.0, -50.0, 180.0, -30.0)
 
 # (dggs, resolution, parent resolution): an even gap for 3H, which compacts
 # two levels at a time
-_GRIDS = [("isea7h", 6, 2), ("ivea7h", 6, 3), ("isea3h", 10, 4), ("rtea3h", 9, 3)]
+_GRIDS = [
+    ("isea7h", 6, 2),
+    ("ivea7h", 6, 3),
+    ("rtea7h_z7", 6, 2),
+    ("isea3h", 10, 4),
+    ("rtea3h", 9, 3),
+]
 _IDS = [g for g, _, _ in _GRIDS]
 
 
@@ -265,8 +271,13 @@ class TestCli:
 
     @pytest.mark.parametrize(
         ("dggs", "resolution", "parent_res", "step"),
-        [("isea7h", 6, 2, 1), ("isea3h", 10, 4, 2)],
-        ids=["isea7h", "isea3h"],
+        [
+            ("isea7h", 6, 2, 1),
+            ("isea7h_z7", 6, 2, 1),
+            ("isea3h", 10, 4, 2),
+            ("rtea3h", 10, 4, 2),
+        ],
+        ids=["isea7h", "isea7h_z7", "isea3h", "rtea3h"],
     )
     def test_compacted_run_expands_to_the_uncompacted_one(
         self, run, dggs, resolution, parent_res, step
@@ -296,3 +307,72 @@ class TestCli:
             run("isea3h", 10, 5)
             run("isea7h", 6, 3, "--compact")
         assert "levels at a time" not in caplog.text
+
+
+class TestZ7:
+    """The Z7 grids are the 7H grids' zones under another identifier: one
+    digit per level, so a zone's text ID is its primary parent's plus a digit,
+    and an integer that for most zones is past 2^63."""
+
+    @pytest.fixture(scope="module", params=["isea7h_z7", "ivea7h_z7", "rtea7h_z7"])
+    def z7(self, request):
+        indexer = indexer_instance(request.param)
+        return indexer, sorted(indexer.cells_in_bbox(*_REGION, 6))
+
+    def test_names_the_zones_of_the_plain_7h_grid(self, z7):
+        indexer, zones = z7
+        plain = indexer_instance(indexer.dggs.removesuffix("_z7"))
+        theirs = sorted(plain.cells_in_bbox(*_REGION, 6))
+        assert len(zones) == len(theirs)
+
+        def centres(ix, cells):
+            lons, lats = ix.cells_to_lonlat_arrays(pd.Series(cells))
+            return np.array(sorted(zip(lons.round(9), lats.round(9), strict=True)))
+
+        np.testing.assert_allclose(centres(indexer, zones), centres(plain, theirs))
+
+    def test_a_text_id_is_its_primary_parents_plus_a_digit(self, z7):
+        indexer, zones = z7
+        grid = indexer.dggrs
+        text = indexer.cells_to_string(zones)
+        parents = indexer.cells_to_string([_primary_parent(grid, z) for z in zones])
+        assert {len(t) for t in text} == {8}  # two root characters, six levels
+        assert all(t[:-1] == p for t, p in zip(text, parents, strict=True))
+
+    def test_compacted_cells_are_prefixes_of_what_they_stand_for(self, z7):
+        """Expansion by primary children, read off the identifier alone."""
+        indexer, zones = z7
+        out = indexer.compaction(_frame(indexer, zones, 6, 2), 6, 2)
+        compacted = indexer.cells_to_string(out.index)
+        assert len(compacted) < len(zones) / 3
+        full = sorted(indexer.cells_to_string(zones))
+        covered = [t for t in full if any(map(t.startswith, compacted))]
+        assert covered == full
+        # and by one compacted cell each: no prefix of another
+        assert not any(a != b and b.startswith(a) for a in compacted for b in compacted)
+
+    def test_integers_past_2_63_survive_the_pipeline(self, z7, tmp_path):
+        indexer, _ = z7
+        raster = tmp_path / "uniform.tif"
+        make_raster(str(raster), _REGION, 60, pixel_value=42.0)
+
+        def run(*extra):
+            out = tmp_path / f"out{len(list(tmp_path.iterdir()))}"
+            result = CliRunner().invoke(
+                cli,
+                [indexer.dggs, str(raster), str(out), "-r", "6", "-pr", "2", "-j", "1"]
+                + ["--sample", "nn", "--compact", *extra],
+                catch_exceptions=False,
+            )
+            assert result.exit_code == 0, result.output
+            return pq.read_table(out).to_pandas()
+
+        ints = run("--cell-id", "uint64", "-g", "polygon")
+        column = f"{indexer.dggs}_06"
+        assert ints.index.name == column and ints.index.dtype == np.uint64
+        assert (ints.index.to_numpy() > np.uint64(2**63)).any()
+        # the same cells as the text run, to the last bit of each integer
+        text = run()
+        assert sorted(indexer.cells_to_string(ints.index)) == sorted(text.index)
+        # the partition key too, read back from the directory names
+        assert ints[f"{indexer.dggs}_02"].astype("uint64").gt(2**63).any()

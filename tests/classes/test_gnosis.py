@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pyproj
 import pytest
 import shapely
 from classes.helpers import make_raster
@@ -21,10 +22,7 @@ try:
     import dggal
 
     import raster2dggs.constants as const
-    from raster2dggs.indexers.dggalrasterindexer import (
-        DGGALRasterIndexer,
-        GNOSISGlobalGridRasterIndexer,
-    )
+    from raster2dggs.indexers.dggalrasterindexer import GNOSISGlobalGridRasterIndexer
 except ImportError:
     pytest.skip("gnosis extra not installed", allow_module_level=True)
 
@@ -122,13 +120,22 @@ class TestArea:
     def test_area_is_the_zones_not_its_corner_polygons(self, indexer):
         # the corner polygon cuts across the parallels that bound a zone: at
         # the pole it is well short of the zone it stands for
+        def corner_polygon_area(level, lat, lon):
+            # the geodesic polygon through the corners DGGAL gives
+            corners = [
+                (float(p.lon), float(p.lat))
+                for p in indexer.dggrs.getZoneRefinedWGS84Vertices(
+                    _zone(indexer, level, lat, lon), 0
+                )
+            ]
+            geod = pyproj.Geod(ellps="WGS84")
+            return abs(geod.geometry_area_perimeter(shapely.Polygon(corners))[0])
+
         own = indexer.cell_area_m2(6, 89.9, 10.0)
-        corners = DGGALRasterIndexer.cell_area_m2(indexer, 6, 89.9, 10.0)
-        assert corners < 0.8 * own
+        assert corner_polygon_area(6, 89.9, 10.0) < 0.8 * own
         # where zones are small and far from a pole the two agree
         own = indexer.cell_area_m2(12, -41.0, 174.0)
-        corners = DGGALRasterIndexer.cell_area_m2(indexer, 12, -41.0, 174.0)
-        assert corners == pytest.approx(own, rel=1e-3)
+        assert corner_polygon_area(12, -41.0, 174.0) == pytest.approx(own, rel=1e-3)
 
 
 class TestGeometry:
@@ -308,8 +315,6 @@ class TestPolygonEdges:
     def test_polygon_area_is_the_zones(self, indexer, level, lat):
         """The library's zone area is independent of the polygon. The corner
         polygon is a third short of it at a pole."""
-        import pyproj
-
         zone = _zone(indexer, level, lat, 10.0)
         geod = pyproj.Geod(ellps="WGS84")
         got = abs(geod.geometry_area_perimeter(indexer.cell_to_polygon(zone))[0])

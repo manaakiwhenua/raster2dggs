@@ -191,7 +191,14 @@ SPECS: list[DGGS_Spec] = [
     DGGS_Spec(
         "isea7h", "ISEA7H", const.MIN_ISEA7H, const.MAX_ISEA7H, 6, int_cells=True
     ),
-    # DGGS_Spec("isea7h_z7", "ISEA7H_Z7", const.MIN_ISEA7H_Z7, const.MAX_ISEA7H_Z7, 6),
+    DGGS_Spec(
+        "isea7h_z7",
+        "ISEA7H_Z7",
+        const.MIN_ISEA7H_Z7,
+        const.MAX_ISEA7H_Z7,
+        6,
+        int_cells=True,
+    ),
     DGGS_Spec(
         "ivea4r", "IVEA4R", const.MIN_IVEA4R, const.MAX_IVEA4R, 8, int_cells=True
     ),
@@ -210,7 +217,14 @@ SPECS: list[DGGS_Spec] = [
     DGGS_Spec(
         "ivea7h", "IVEA7H", const.MIN_IVEA7H, const.MAX_IVEA7H, 6, int_cells=True
     ),
-    # DGGS_Spec("ivea7h_z7", "IVEA7H_Z7", const.MIN_IVEA7H_Z7, const.MAX_IVEA7H_Z7, 6),
+    DGGS_Spec(
+        "ivea7h_z7",
+        "IVEA7H_Z7",
+        const.MIN_IVEA7H_Z7,
+        const.MAX_IVEA7H_Z7,
+        6,
+        int_cells=True,
+    ),
     DGGS_Spec(
         "rtea4r", "RTEA4R", const.MIN_RTEA4R, const.MAX_RTEA4R, 8, int_cells=True
     ),
@@ -218,9 +232,25 @@ SPECS: list[DGGS_Spec] = [
         "rtea9r", "RTEA9R", const.MIN_RTEA9R, const.MAX_RTEA9R, 5, int_cells=True
     ),
     DGGS_Spec(
+        "rtea3h",
+        "RTEA3H",
+        const.MIN_RTEA3H,
+        const.MAX_RTEA3H,
+        10,
+        int_cells=True,
+        parent_res_note=_THREE_H_PARENT_NOTE,
+    ),
+    DGGS_Spec(
         "rtea7h", "RTEA7H", const.MIN_RTEA7H, const.MAX_RTEA7H, 6, int_cells=True
     ),
-    # DGGS_Spec("rtea7h_z7", "RTEA7H_Z7", const.MIN_RTEA7H_Z7, const.MAX_RTEA7H_Z7, 6),
+    DGGS_Spec(
+        "rtea7h_z7",
+        "RTEA7H_Z7",
+        const.MIN_RTEA7H_Z7,
+        const.MAX_RTEA7H_Z7,
+        6,
+        int_cells=True,
+    ),
     DGGS_Spec(
         "healpix", "HEALPix", const.MIN_HEALPIX, const.MAX_HEALPIX, 5, int_cells=True
     ),

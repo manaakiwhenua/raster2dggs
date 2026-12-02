@@ -8,13 +8,11 @@ import pyarrow as pa
 import pyproj
 import shapely
 
+# Importing the bindings sets the library up for this process.
+import raster2dggs.bindings.dggal as direct
 from raster2dggs.indexers.rasterindexer import RasterIndexer, _freeze
 
-# Instantiate DGGAL
-dggal.pydggal_setup(dggal.Application(appGlobals=globals()))
-
-
-DGGAL_NULL_ZONE: int = 2**64 - 1
+DGGAL_NULL_ZONE: int = direct.NULL_ZONE
 
 # The OGC DGGRS register (OGC API - DGGS Annex B). The 4R, RTEA and Z7 grids
 # are not registered.
@@ -28,6 +26,11 @@ class DGGALRasterIndexer(RasterIndexer):
     Zones are handled as uint64 throughout; the structured text ID (e.g.
     ``K7-FAD45``) is produced only at the output boundary via cells_to_string,
     which needs the dggrs instance.
+
+    The grid object comes from the dggal wrapper, but the per-pixel and
+    per-zone work goes through bindings.dggal, which calls the C library into
+    numpy buffers: the wrapper builds a Python object for every zone, point
+    and vertex.
     """
 
     CELL_ARROW_TYPE: pa.DataType = pa.uint64()
@@ -35,8 +38,15 @@ class DGGALRasterIndexer(RasterIndexer):
     #: The grid's URI in the OGC DGGRS register, for the grids that are in it.
     CODESPACE: str | None = None
 
+    @staticmethod
+    def _zones(cells) -> np.ndarray:
+        """Cells as a uint64 array, whatever iterable they arrive in."""
+        if isinstance(cells, np.ndarray) and cells.dtype == np.uint64:
+            return cells
+        return np.fromiter((int(c) for c in cells), dtype=np.uint64)
+
     def cells_to_string(self, cells) -> list:
-        return [self.dggrs.getZoneTextID(int(c)) for c in cells]
+        return direct.text_ids(self.dggrs, self._zones(cells))
 
     def grid_metadata(self) -> dict:
         return {"codespace": self.CODESPACE, "grid": type(self.dggrs).__name__}
@@ -46,10 +56,23 @@ class DGGALRasterIndexer(RasterIndexer):
     def dggrs(self) -> dggal.DGGRS:
         raise NotImplementedError
 
+    def _parents(self, zones: np.ndarray) -> np.ndarray:
+        """Each zone's parent. A zone of a nested grid has exactly one."""
+        return direct.first_parents(self.dggrs, zones)
+
+    def _ancestors(self, zones: np.ndarray, levels_up: int) -> np.ndarray:
+        """Each zone's ancestor levels_up levels above it. Many zones share a
+        parent, so each level resolves only the distinct ones."""
+        out = np.asarray(zones, dtype=np.uint64)
+        for _ in range(levels_up):
+            unique, inverse = np.unique(out, return_inverse=True)
+            out = self._parents(unique)[inverse]
+        return out
+
     @cache  # noqa: B019 -- keyed on self; fine since one instance lives per CLI invocation
     def _get_parent(self, zone: int) -> int:
-        """A zone's parent, cached. A zone of a nested grid has exactly one."""
-        return int(self.dggrs.getZoneParents(zone)[0])
+        """One zone's parent, cached."""
+        return int(self._parents(np.array([zone], dtype=np.uint64))[0])
 
     def _get_ancestor(self, zone: int, levels_up: int = 1) -> int:
         """Get ancestor by repeatedly calling cached parent lookup."""
@@ -59,19 +82,13 @@ class DGGALRasterIndexer(RasterIndexer):
         return parent
 
     def _index_window(self, wide, resolution: int, parent_res: int):
-        cells = [
-            self.dggrs.getZoneFromWGS84Centroid(resolution, dggal.GeoPoint(lon, lat))
-            for lon, lat in zip(wide["y"], wide["x"], strict=True)
-        ]  # Vectorised
-        n = len(cells)
-        wide = wide.drop(columns=["x", "y"])
-        wide[self.index_col(resolution)] = np.fromiter(
-            (int(z) for z in cells), dtype=np.uint64, count=n
+        cells = direct.points_to_zones(
+            self.dggrs, resolution, wide["x"].to_numpy(), wide["y"].to_numpy()
         )
-        wide[self.partition_col(parent_res)] = np.fromiter(
-            (int(self._get_ancestor(zone, resolution - parent_res)) for zone in cells),
-            dtype=np.uint64,
-            count=n,
+        wide = wide.drop(columns=["x", "y"])
+        wide[self.index_col(resolution)] = cells
+        wide[self.partition_col(parent_res)] = self._ancestors(
+            cells, resolution - parent_res
         )
         return wide
 
@@ -82,8 +99,7 @@ class DGGALRasterIndexer(RasterIndexer):
         Implementation of interface function.
         """
         zone = int(cell)
-        current_resolution = self.dggrs.getZoneLevel(zone)
-        depth = desired_resolution - current_resolution
+        depth = desired_resolution - direct.zone_level(self.dggrs, zone)
 
         return self.dggrs.getRefinementRatio() ** depth
 
@@ -94,17 +110,14 @@ class DGGALRasterIndexer(RasterIndexer):
         """
         return set(filter(lambda c: (not pd.isna(c)), cells))
 
-    def parent_cells(self, cells: set, resolution: int) -> map:
+    def parent_cells(self, cells: set, resolution: int) -> list:
         """
         Implementation of interface function.
         """
-        child_resolution = self.dggrs.getZoneLevel(int(next(iter(cells))))
-        relative_depth = child_resolution - resolution
-
-        return map(
-            lambda cell: int(self._get_ancestor(int(cell), relative_depth)),
-            cells,
-        )
+        zones = self._zones(cells)
+        relative_depth = direct.zone_level(self.dggrs, int(zones[0])) - resolution
+        # In the order the cells came in, as Python ints for use as labels
+        return self._ancestors(zones, relative_depth).tolist()
 
     def expected_count(self, parent: str, resolution: int):
         """
@@ -131,50 +144,61 @@ class DGGALRasterIndexer(RasterIndexer):
         whose WGS84 centroid lies strictly inside the bbox — matching the
         semantics used by every other DGGS implementation.
         """
-        bbox = dggal.GeoExtent(
-            ll=dggal.GeoPoint(min_lat, min_lon),
-            ur=dggal.GeoPoint(max_lat, max_lon),
+        zones = direct.list_zones(
+            self.dggrs, resolution, (min_lon, min_lat, max_lon, max_lat)
         )
-        zones = self.dggrs.listZones(resolution, bbox)
-        result = set()
-        for zone in zones:
-            centroid = self.dggrs.getZoneWGS84Centroid(zone)
-            lat = float(centroid.lat)
-            lon = float(centroid.lon)
-            if min_lat <= lat <= max_lat and min_lon <= lon <= max_lon:
-                result.add(int(zone))
-        return result
+        centres = direct.centroids(self.dggrs, zones)
+        lons, lats = centres[:, 0], centres[:, 1]
+        inside = (
+            (min_lat <= lats)
+            & (lats <= max_lat)
+            & (min_lon <= lons)
+            & (lons <= max_lon)
+        )
+        return set(zones[inside].tolist())
+
+    def _zone_at(self, resolution: int, lat: float, lon: float) -> int:
+        return int(
+            direct.points_to_zones(
+                self.dggrs, resolution, np.array([lon]), np.array([lat])
+            )[0]
+        )
+
+    def _outline(self, zone: int, edge_refinement: int = 0) -> np.ndarray:
+        """A zone's boundary as (n, 2) (lon, lat) degrees, not closed."""
+        return direct.refined_outline(self.dggrs, zone, edge_refinement)
 
     def cell_area_m2(self, resolution: int, lat: float, lon: float) -> float:
-        zone = self.dggrs.getZoneFromWGS84Centroid(resolution, dggal.GeoPoint(lat, lon))
-        geo_points: list[dggal.GeoPoint] = self.dggrs.getZoneRefinedWGS84Vertices(
-            zone, 0
-        )
-        polygon = shapely.Polygon([(p.lon, p.lat) for p in geo_points])
+        polygon = shapely.Polygon(self._outline(self._zone_at(resolution, lat, lon)))
         area_m2, _ = pyproj.Geod(ellps="WGS84").geometry_area_perimeter(polygon)
         return abs(area_m2)
 
     def cells_to_lonlat_arrays(self, cells: pd.Series) -> tuple[np.ndarray, np.ndarray]:
-        pts = np.array(
-            [
-                (gp.lon, gp.lat)
-                for gp in (self.dggrs.getZoneWGS84Centroid(int(c)) for c in cells)
-            ],
-            dtype=float,  # ecrt.Degrees objects need an explicit cast
-        )
-        return pts[:, 0], pts[:, 1]  # lons, lats
+        centres = direct.centroids(self.dggrs, self._zones(cells))
+        return centres[:, 0], centres[:, 1]
 
     def cell_to_point(self, cell) -> shapely.geometry.Point:
-        geo_point: dggal.GeoPoint = self.dggrs.getZoneWGS84Centroid(int(cell))
-        return shapely.Point(geo_point.lon, geo_point.lat)
+        return shapely.Point(direct.centroids(self.dggrs, self._zones([cell]))[0])
+
+    def cells_to_points(self, cells) -> np.ndarray:
+        return shapely.points(direct.centroids(self.dggrs, self._zones(cells)))
 
     def cell_to_polygon(
         self, cell, edgeRefinement: int = 0
     ) -> shapely.geometry.Polygon:
-        geo_points: list[dggal.GeoPoint] = self.dggrs.getZoneRefinedWGS84Vertices(
-            int(cell), edgeRefinement
+        return shapely.Polygon(self._outline(int(cell), edgeRefinement))
+
+    def cells_to_polygons(self, cells) -> np.ndarray:
+        # One ragged coordinate array for the whole batch, built into
+        # polygons in a single call; rings are closed as they are made.
+        outlines = [self._outline(z) for z in self._zones(cells).tolist()]
+        if not outlines:
+            return np.empty(0, dtype=object)
+        rings = shapely.linearrings(
+            np.concatenate(outlines),
+            indices=np.repeat(np.arange(len(outlines)), [len(o) for o in outlines]),
         )
-        return shapely.Polygon(tuple([(p.lon, p.lat) for p in geo_points]))
+        return shapely.polygons(rings)
 
 
 class DGGALHexRasterIndexer(DGGALRasterIndexer):
@@ -200,23 +224,19 @@ class DGGALHexRasterIndexer(DGGALRasterIndexer):
     #: but every zone's primary grandchildren are a full set.
     COMPACTION_STEP = 1
 
-    @cache  # noqa: B019 -- keyed on self; fine since one instance lives per CLI invocation
-    def _get_parent(self, zone: int) -> int:
+    def _parents(self, zones: np.ndarray) -> np.ndarray:
         """
-        A zone's primary parent, cached: of its up to three parents, the one
+        Each zone's primary parent: of its up to three parents, the one
         DGGAL designates (getZonePrimaryParent, which is not the parent on a
         nested grid). Using only that one makes a hexagonal grid a tree, as
         H3 is, for partitioning and for compaction.
         """
-        return int(self.dggrs.getZonePrimaryParent(zone))
+        return direct.primary_parents(self.dggrs, zones)
 
     @lru_cache(maxsize=1 << 17)  # noqa: B019 -- keyed on self, one per run
     def _primary_children(self, zone: int) -> tuple[int, ...]:
-        return tuple(
-            int(sub)
-            for sub in self.dggrs.getSubZones(zone, 1)
-            if self._get_parent(int(sub)) == zone
-        )
+        subs = direct.sub_zones(self.dggrs, zone, 1)
+        return tuple(subs[self._parents(subs) == np.uint64(zone)].tolist())
 
     def _primary_descendants(self, zone: int, depth: int) -> list[int]:
         frontier = [zone]
@@ -226,7 +246,7 @@ class DGGALHexRasterIndexer(DGGALRasterIndexer):
 
     def cell_to_children_size(self, cell, desired_resolution: int) -> int:
         zone = int(cell)
-        depth = desired_resolution - self.dggrs.getZoneLevel(zone)
+        depth = desired_resolution - direct.zone_level(self.dggrs, zone)
         return len(self._primary_descendants(zone, depth)) if depth >= 0 else 0
 
     def compaction(
@@ -256,7 +276,8 @@ class DGGALHexRasterIndexer(DGGALRasterIndexer):
         level, at_level = resolution, set(cells)
         while level - step >= parent_res and at_level:
             merged = set()
-            for ancestor in {self._get_ancestor(z, step) for z in at_level}:
+            at = np.fromiter(at_level, dtype=np.uint64, count=len(at_level))
+            for ancestor in set(self._ancestors(at, step).tolist()):
                 descendants = self._primary_descendants(ancestor, step)
                 if not at_level.issuperset(descendants):
                     continue
@@ -601,8 +622,8 @@ class GNOSISGlobalGridRasterIndexer(DGGALRasterIndexer):
         # From the library, not the refinement ratio: a zone touching a pole
         # has three children.
         zone = int(cell)
-        depth = desired_resolution - self.dggrs.getZoneLevel(zone)
-        return self.dggrs.countSubZones(zone, depth)
+        depth = desired_resolution - direct.zone_level(self.dggrs, zone)
+        return direct.count_sub_zones(self.dggrs, zone, depth)
 
     #: Longest stretch of a parallel, in degrees of longitude, drawn as one
     #: straight segment. A parallel is a curve in every projection but
@@ -610,9 +631,7 @@ class GNOSISGlobalGridRasterIndexer(DGGALRasterIndexer):
     #: about one part in 10,000.
     MAX_PARALLEL_SEGMENT_DEG: float = 360 / 256
 
-    def cell_to_polygon(
-        self, cell, edgeRefinement: int = 0
-    ) -> shapely.geometry.Polygon:
+    def _outline(self, zone: int, edge_refinement: int = 0) -> np.ndarray:
         """
         The zone's boundary, with vertices added along its north and south
         edges. DGGAL gives a zone's corners only, whatever the refinement,
@@ -624,16 +643,13 @@ class GNOSISGlobalGridRasterIndexer(DGGALRasterIndexer):
         twice the width of those below it therefore has a vertex where they
         meet, so neighbours share the vertices on their common edge.
         """
-        zone = int(cell)
         # A corner is a whole number of the level's steps from the origin.
         # DGGAL returns it a few units in the last place away, and not the
         # same few for two zones that share it; snapped, the shared corners
         # and edges of neighbours are identical, with no slivers between.
-        step = 90 / 2 ** self.dggrs.getZoneLevel(zone)
-        corners = [
-            (round(float(p.lon) / step) * step, round(float(p.lat) / step) * step)
-            for p in self.dggrs.getZoneRefinedWGS84Vertices(zone, 0)
-        ]
+        step = 90 / 2 ** direct.zone_level(self.dggrs, zone)
+        raw = direct.refined_outline(self.dggrs, zone)
+        corners = [tuple(c) for c in (np.round(raw / step) * step).tolist()]
         ring = []
         for (lon0, lat0), (lon1, lat1) in zip(
             corners, corners[1:] + corners[:1], strict=True
@@ -649,9 +665,8 @@ class GNOSISGlobalGridRasterIndexer(DGGALRasterIndexer):
             ring.extend(
                 (lon0 + (lon1 - lon0) * i / segments, lat0) for i in range(1, segments)
             )
-        return shapely.Polygon(ring)
+        return np.array(ring)
 
     def cell_area_m2(self, resolution: int, lat: float, lon: float) -> float:
         # The zone's own area, not the area of the polygon above.
-        zone = self.dggrs.getZoneFromWGS84Centroid(resolution, dggal.GeoPoint(lat, lon))
-        return float(self.dggrs.getZoneArea(zone))
+        return direct.zone_area(self.dggrs, self._zone_at(resolution, lat, lon))
