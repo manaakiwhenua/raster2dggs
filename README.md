@@ -495,6 +495,16 @@ raster2dggs h3 landcover.tif output/ -r 9 --sample -d 0
 
 ![WorldCover land cover indexed to rHEALPix resolution 12, before and after compaction](docs/imgs/compaction-example.png "The same classified raster before and after --compact")
 
+### Hexagonal grids
+
+Hexagons do not nest: a hexagon's children spill over its edges, and on the DGGAL hexagonal grids (7H and 3H) a zone has up to three parents. Like H3, raster2dggs treats these grids as a tree, giving each zone one *primary* parent, and compacts along it: a zone replaces its primary children once all are present with equal values. Three consequences:
+
+- **A compacted hexagon is not the union of the cells it stands for.** It stands for its primary descendants, whose outline is a jagged approximation of it (about 7% out either way on 7H). Expand a compacted cell by primary children, not by geometry.
+- **3H compacts two levels at a time.** A third of 3H zones have seven primary children and the rest have one, but two levels down every zone has a full set, so a 3H zone is replaced by its ancestor two levels up. With an odd gap between `--resolution` and `--parent_res` the coarsest compacted cell is one level finer than the parent resolution, and raster2dggs warns.
+- **This is not a DGGAL compact zone list.** DGGAL's own `compactZones`, `getSubZones` and `dgg decompact` work by sub-zones (the 13 zones touching a 7H zone), which overlap. Expanding raster2dggs output with them grows each area by a fringe.
+
+The rule is recorded in the [output metadata](#output-metadata) as `compaction.expansion` (`primary-children`) and `compaction.step` (1 on 7H, 2 on 3H). Compacting a dataset partition by partition gives the same result as compacting it whole, and no compacted cell overlaps another.
+
 ## rHEALPix grids — `--grid`
 
 rHEALPix is a family of grids, and `rhp` indexes to one of them. The default is the [OGC-registered rHEALPix DGGRS](https://www.opengis.net/def/dggrs/OGC/1.0/rHEALPix): the WGS84 ellipsoid, both polar squares in position 0, nine children per cell, and a central meridian of 50° E. `--grid` selects another, either by the URI of a registered DGGRS or by a parameter spec `<north square><south square><N_side>[@<central meridian>]`:
@@ -557,7 +567,7 @@ Every output file carries a `dggrs` key in its Parquet schema metadata (JSON) sa
 | `cell_column`, `parent_column` | The cell ID column and the partitioning column. |
 | `resolution`, `parent_resolution` | Their resolutions. |
 | `transfer` | How values reached the cells: `strategy` (`point`, `overlay` or `sample`), its `method`, and for `--point value` the `aggregation` functions in column order. |
-| `compact`, `compaction` | Whether the output is compacted and, if so, how a compacted cell expands: `expansion` is `children` where a cell stands for every child at each finer level, `primary-children` on the 7H grids (each cell's first parent, as in H3), and `sub-zones` on the 3H grids (DGGAL's own sub-zones); `step` is the number of levels one compaction step merges. |
+| `compact`, `compaction` | Whether the output is compacted and, if so, how a compacted cell expands: `expansion` is `children` where a cell stands for every child at each finer level, and `primary-children` on the hexagonal DGGAL grids (see [Hexagonal grids](#hexagonal-grids)); `step` is the number of levels one compaction step merges, 2 on the 3H grids and 1 everywhere else. |
 | `cell_id` | `string` or `uint64`. HEALPix adds `identifiers`, naming what each form is. |
 | `codespace` | The URI of the grid's DGGRS definition, where it is registered with OGC; `null` otherwise. |
 | `grid` | The grid's name, for a backend with several: the `--grid` value for rHEALPix, the DGGAL class otherwise. rHEALPix also writes the full DGGRS `definition`, which is what describes a custom grid. |

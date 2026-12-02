@@ -141,6 +141,12 @@ class DGGS_Spec:
     parent_res_note: str = ""
 
 
+# 3H compacts two levels at a time, so an odd gap stops one level short
+_THREE_H_PARENT_NOTE = (
+    ". --compact merges two levels at a time, so with an odd gap to "
+    "--resolution the coarsest compacted cell is one level finer than this"
+)
+
 SPECS: list[DGGS_Spec] = [
     DGGS_Spec("h3", "H3", const.MIN_H3, const.MAX_H3, 6, int_cells=True),
     DGGS_Spec(
@@ -174,7 +180,13 @@ SPECS: list[DGGS_Spec] = [
         "isea9r", "ISEA9R", const.MIN_ISEA9R, const.MAX_ISEA9R, 5, int_cells=True
     ),
     DGGS_Spec(
-        "isea3h", "ISEA3H", const.MIN_ISEA3H, const.MAX_ISEA3H, 10, int_cells=True
+        "isea3h",
+        "ISEA3H",
+        const.MIN_ISEA3H,
+        const.MAX_ISEA3H,
+        10,
+        int_cells=True,
+        parent_res_note=_THREE_H_PARENT_NOTE,
     ),
     DGGS_Spec(
         "isea7h", "ISEA7H", const.MIN_ISEA7H, const.MAX_ISEA7H, 6, int_cells=True
@@ -187,7 +199,13 @@ SPECS: list[DGGS_Spec] = [
         "ivea9r", "IVEA9R", const.MIN_IVEA9R, const.MAX_IVEA9R, 5, int_cells=True
     ),
     DGGS_Spec(
-        "ivea3h", "IVEA3H", const.MIN_IVEA3H, const.MAX_IVEA3H, 10, int_cells=True
+        "ivea3h",
+        "IVEA3H",
+        const.MIN_IVEA3H,
+        const.MAX_IVEA3H,
+        10,
+        int_cells=True,
+        parent_res_note=_THREE_H_PARENT_NOTE,
     ),
     DGGS_Spec(
         "ivea7h", "IVEA7H", const.MIN_IVEA7H, const.MAX_IVEA7H, 6, int_cells=True

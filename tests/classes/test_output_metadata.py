@@ -206,17 +206,19 @@ class TestCompaction:
         assert meta["compaction"] == {"expansion": "children", "step": 1}
 
     @pytest.mark.parametrize(
-        ("dggs", "expansion"),
+        ("dggs", "expansion", "step"),
         [
-            ("isea9r", "children"),
-            ("isea7h", "primary-children"),
-            ("isea3h", "sub-zones"),
+            ("isea9r", "children", 1),
+            ("isea7h", "primary-children", 1),
+            # two levels at a time: a 3H zone's primary children are one or
+            # seven, its primary grandchildren always a full set
+            ("isea3h", "primary-children", 2),
         ],
     )
-    def test_dggal_expansion_rules(self, run, dggs, expansion):
+    def test_dggal_expansion_rules(self, run, dggs, expansion, step):
         pytest.importorskip("dggal")
         meta = _dggrs(run(dggs, 6, "--compact")[0])
-        assert meta["compaction"]["expansion"] == expansion
+        assert meta["compaction"] == {"expansion": expansion, "step": step}
 
 
 class TestTransfer:
