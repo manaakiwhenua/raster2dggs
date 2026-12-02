@@ -12,7 +12,7 @@ Currently this supports the following DGGSs:
 - [rHEALPix](https://datastore.landcareresearch.co.nz/dataset/rhealpix-discrete-global-grid-system)
 - [S2](http://s2geometry.io/)
 - [A5](https://a5geo.org/)
-- Via [DGGAL](https://github.com/IAAA-Lab/dggal): ISEA4R, ISEA9R, ISEA3H, ISEA7H, IVEA4R, IVEA9R, IVEA3H, IVEA7H, RTEA4R, RTEA9R, RTEA7H, HEALPix, and the [GNOSIS Global Grid](https://www.opengis.net/def/dggrs/OGC/1.0/GNOSISGlobalGrid)
+- Via [DGGAL](https://github.com/IAAA-Lab/dggal): ISEA4R, ISEA9R, ISEA3H, ISEA7H, IVEA4R, IVEA9R, IVEA3H, IVEA7H, RTEA4R, RTEA9R, RTEA3H, RTEA7H, the Z7-indexed ISEA7H_Z7, IVEA7H_Z7 and RTEA7H_Z7, HEALPix, and the [GNOSIS Global Grid](https://www.opengis.net/def/dggrs/OGC/1.0/GNOSISGlobalGrid)
 
 > **A5 cell IDs** follow the [A5 v1 index](https://a5geo.org/docs/upgrade-guide) (pya5 ≥ 1.0). Output written by raster2dggs ≤ 0.18 carries v0 IDs: the cells are the same, but their IDs differ. Re-index the raster, or convert each existing ID with pya5's [`migrate`](https://a5geo.org/docs/api-reference/miscellaneous#migrate) function (`a5_migrate` in DuckDB).
 
@@ -89,15 +89,19 @@ Commands:
   isea3h      Index raster data into the ISEA3H DGGS
   isea4r      Index raster data into the ISEA4R DGGS
   isea7h      Index raster data into the ISEA7H DGGS
+  isea7h_z7   Index raster data into the ISEA7H_Z7 DGGS
   isea9r      Index raster data into the ISEA9R DGGS
   ivea3h      Index raster data into the IVEA3H DGGS
   ivea4r      Index raster data into the IVEA4R DGGS
   ivea7h      Index raster data into the IVEA7H DGGS
+  ivea7h_z7   Index raster data into the IVEA7H_Z7 DGGS
   ivea9r      Index raster data into the IVEA9R DGGS
   maidenhead  Index raster data into the Maidenhead DGGS
   rhp         Index raster data into the rHEALPix DGGS
+  rtea3h      Index raster data into the RTEA3H DGGS
   rtea4r      Index raster data into the RTEA4R DGGS
   rtea7h      Index raster data into the RTEA7H DGGS
+  rtea7h_z7   Index raster data into the RTEA7H_Z7 DGGS
   rtea9r      Index raster data into the RTEA9R DGGS
   s2          Index raster data into the S2 DGGS
 ```
@@ -501,6 +505,7 @@ Hexagons do not nest: a hexagon's children spill over its edges, and on the DGGA
 
 - **A compacted hexagon is not the union of the cells it stands for.** It stands for its primary descendants, whose outline is a jagged approximation of it (about 7% out either way on 7H). Expand a compacted cell by primary children, not by geometry.
 - **3H compacts two levels at a time.** A third of 3H zones have seven primary children and the rest have one, but two levels down every zone has a full set, so a 3H zone is replaced by its ancestor two levels up. With an odd gap between `--resolution` and `--parent_res` the coarsest compacted cell is one level finer than the parent resolution, and raster2dggs warns.
+- **Z7 identifiers spell the tree.** The `_z7` commands index to the same zones as their 7H counterparts under Z7 identifiers, one digit per level, so a cell's text ID is its primary parent's plus a digit and a compacted cell is a prefix of every cell it stands for, as with H3. Most Z7 integers are larger than 2⁶³, so read `--cell-id uint64` output as unsigned.
 - **This is not a DGGAL compact zone list.** DGGAL's own `compactZones`, `getSubZones` and `dgg decompact` work by sub-zones (the 13 zones touching a 7H zone), which overlap. Expanding raster2dggs output with them grows each area by a fringe.
 
 The rule is recorded in the [output metadata](#output-metadata) as `compaction.expansion` (`primary-children`) and `compaction.step` (1 on 7H, 2 on 3H). Compacting a dataset partition by partition gives the same result as compacting it whole, and no compacted cell overlaps another.
