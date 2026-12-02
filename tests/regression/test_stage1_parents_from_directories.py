@@ -42,7 +42,9 @@ def _parents_from_rows(store, partition_col, cell_type):
     dataset = ds.dataset(
         str(store),
         format="parquet",
-        partitioning=common._stage1_partitioning(partition_col, cell_type),
+        partitioning=ds.partitioning(
+            pa.schema([(partition_col, cell_type)]), flavor="hive"
+        ),
     )
     column = dataset.to_table(columns=[partition_col])[partition_col]
     return sorted(pc.unique(column).to_pylist())
@@ -60,14 +62,15 @@ def test_listing_equals_the_parents_in_the_rows(dggs, tmp_path, monkeypatch):
     resolution, parent_res = _RES_BY_DGGS.get(dggs, _DEFAULT_RES)
 
     seen = []
-    listing = common._stage1_parents
+    listing = common._stage1_parent_directories
 
     def checked(store, partition_col, cell_type):
-        got = listing(store, partition_col, cell_type)
+        found = listing(store, partition_col, cell_type)
+        got = [parent for parent, _ in found]
         seen.append((got, _parents_from_rows(store, partition_col, cell_type)))
-        return got
+        return found
 
-    monkeypatch.setattr(common, "_stage1_parents", checked)
+    monkeypatch.setattr(common, "_stage1_parent_directories", checked)
     result = CliRunner().invoke(
         cli,
         [dggs, str(raster), str(tmp_path / "out"), "-r", str(resolution)]

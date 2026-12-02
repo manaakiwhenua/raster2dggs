@@ -827,47 +827,54 @@ def _write_output(
         )
 
 
-def _stage1_partitioning(partition_col: str, cell_type: pa.DataType) -> ds.Partitioning:
-    """Hive partitioning for the Stage 1 store. The partition column type is
-    declared rather than inferred: string cell IDs otherwise read as integers
-    for some backends (geohash levels among them)."""
-    return ds.partitioning(pa.schema([(partition_col, cell_type)]), flavor="hive")
-
-
 def _read_stage1_parent(
-    pq_input: str, partition_col: str, cell_type: pa.DataType, parent
+    directory: str, partition_col: str, cell_type: pa.DataType, parent
 ) -> pd.DataFrame:
-    """Read every Stage 1 row belonging to one parent cell."""
-    dataset = ds.dataset(
-        pq_input,
-        format="parquet",
-        partitioning=_stage1_partitioning(partition_col, cell_type),
-    )
-    # A typed scalar: a bare Python int past 2^63 (S2 faces 4-5) overflows the
-    # default int64 conversion.
-    return dataset.to_table(
-        filter=ds.field(partition_col) == pa.scalar(parent, type=cell_type)
+    """Read every Stage 1 row belonging to one parent cell: the files in its
+    own directory, and nothing else of the store.
+
+    The partition column is not in the files, so it is added here, last, where
+    a read of the whole store as a hive dataset would put it.
+    """
+    table = ds.dataset(directory, format="parquet").to_table()
+    return table.append_column(
+        pa.field(partition_col, cell_type),
+        # A typed scalar: a bare Python int past 2^63 (S2 faces 4-5) overflows
+        # the default int64 conversion.
+        pa.repeat(pa.scalar(parent, type=cell_type), table.num_rows),
     ).to_pandas()
 
 
-def _stage1_parents(pq_input, partition_col: str, cell_type: pa.DataType) -> list:
-    """The parent cells a Stage 1 store holds, in order, as values of
-    ``cell_type``.
+def _stage1_parent_directories(
+    pq_input, partition_col: str, cell_type: pa.DataType
+) -> list[tuple[Any, str]]:
+    """Each parent cell a Stage 1 store holds, as a value of ``cell_type``,
+    with the path of its directory; in order of parent.
 
     Read from the names of the hive directories, which the writer makes one
     per partition value: finding the same set from the rows costs a scan of
-    the whole store, about a gigabyte of memory per thousand parents.
+    the whole store.
     """
     prefix = f"{partition_col}="
     with os.scandir(pq_input) as entries:
-        names = [
-            unquote(entry.name[len(prefix) :])
+        found = [
+            (unquote(entry.name[len(prefix) :]), entry.path)
             for entry in entries
             if entry.name.startswith(prefix) and entry.is_dir()
         ]
     # Cast in Arrow: identifiers past 2^63 (S2 faces 4-5) need the unsigned
     # type, and string cell IDs made only of digits must stay strings.
-    return sorted(pa.array(names, type=pa.string()).cast(cell_type).to_pylist())
+    names = pa.array([name for name, _ in found], type=pa.string())
+    parents = names.cast(cell_type).to_pylist()
+    return sorted(zip(parents, (path for _, path in found), strict=True))
+
+
+def _stage1_parents(pq_input, partition_col: str, cell_type: pa.DataType) -> list:
+    """The parent cells a Stage 1 store holds, in order."""
+    return [
+        parent
+        for parent, _ in _stage1_parent_directories(pq_input, partition_col, cell_type)
+    ]
 
 
 def _read_stage1_by_parent(
@@ -880,11 +887,17 @@ def _read_stage1_by_parent(
     cell must reach the same partition. Parent directories are the coarsest
     grouping that guarantees it, and hold a bounded number of cells (see
     ``DGGS_Spec.default_parent_offset``).
+
+    Each partition reads its parent's directory alone: opening the store as
+    one dataset walks every directory and file in it, and doing that for each
+    partition is quadratic in the number of parents.
     """
-    parents = _stage1_parents(pq_input, partition_col, cell_type)
-    LOGGER.debug("Stage 1 store spans %d parent cells", len(parents))
+    found = _stage1_parent_directories(pq_input, partition_col, cell_type)
+    LOGGER.debug("Stage 1 store spans %d parent cells", len(found))
+    parents = [parent for parent, _ in found]
+    directories = [directory for _, directory in found]
     meta = _read_stage1_parent(
-        str(pq_input), partition_col, cell_type, parents[0]
+        directories[0], partition_col, cell_type, parents[0]
     ).head(0)
     # --overlay list/histogram/fractions hold dicts and lists in their band
     # columns, which dask's string conversion would stringify. Dtypes are fixed
@@ -892,9 +905,9 @@ def _read_stage1_by_parent(
     with dask.config.set({"dataframe.convert-string": False}):
         return dd.from_map(
             _read_stage1_parent,
-            [str(pq_input)] * len(parents),
-            [partition_col] * len(parents),
-            [cell_type] * len(parents),
+            directories,
+            [partition_col] * len(found),
+            [cell_type] * len(found),
             parents,
             meta=meta,
         )
