@@ -38,7 +38,7 @@ import numpy as np
 import pyarrow.parquet as pq
 import rasterio
 import shapely
-from matplotlib.collections import PolyCollection
+from matplotlib.collections import LineCollection, PolyCollection
 from matplotlib.patches import Patch, PathPatch
 from matplotlib.path import Path
 
@@ -53,8 +53,8 @@ WORLDCOVER = (
 
 INK, MUT, FAINT, NOTE = "#1a1a1a", "#555555", "#888888", "#b0332a"
 MONO = "DejaVu Sans Mono"
-# Neutral for glyph marks whose length encodes a count rather than a raster
-# value, so the YlGn ramp only ever means "this is a value".
+# Neutral outline for the glyph marks. Their fill is the YlGn ramp at the
+# value they sit at, and the pale end of the ramp needs an edge on white.
 GLYPH = "#9aa2ab"
 MASKC = "#ebebeb"
 # ESA WorldCover class palette (their standard colours); identity is also
@@ -184,7 +184,7 @@ def synth(w):
     return cont, cat
 
 
-def index_all(w):
+def index_all(w, prefixes=None):
     hero, strip_src = f"{w}/hero.tif", f"{w}/hero_strip.tif"
     edge, wc = f"{w}/as24_edge.tif", f"{w}/worldcover.tif"
     cover, cover_cls = f"{w}/cover.tif", f"{w}/cover_class.tif"
@@ -297,6 +297,8 @@ def index_all(w):
         },
     }
     for name, job in jobs.items():
+        if prefixes is not None and not name.startswith(prefixes):
+            continue
         out = f"{w}/runs/{name}"
         if not os.path.exists(out):
             print(f"  indexing {name}")
@@ -775,8 +777,9 @@ def fig_structs(w):
     legible because every row is labelled with the flag that produced it.
 
     Colour is load-bearing: the YlGn ramp appears only where a mark carries a
-    raster value or a class identity. Marks whose length encodes a count are
-    neutral, so green never reads as decoration.
+    raster value or a class identity, and always means the same value as in
+    the panel on the left. On the shared value axis a mark takes the colour of
+    the value it sits at; a bar's height is still a count.
     """
     cover = plt.get_cmap("YlGn")
     cid = pick_struct_cell(w)
@@ -923,7 +926,9 @@ def fig_structs(w):
 
     # ---- right: one row per output schema --------------------------------
     X_FLAG, X_SIG, X_GLYPH, W_GLYPH = 0.255, 0.445, 0.70, 0.285
-    VMAX = 0.8  # shared value axis, so the continuous glyphs compare
+    # Shared value axis, so the continuous glyphs compare. It ends at the bin
+    # edge above the cell's largest value, so the last histogram bar is drawn.
+    VMAX = float(np.ceil(lst.max() * 10) / 10)
 
     def value_axis(ax):
         ax.set_xlim(0, VMAX)
@@ -953,14 +958,16 @@ def fig_structs(w):
         keep = counts > 0
 
         def draw(ax):
-            # Neutral: bar height is a count, not a raster value.
+            # Height is a count; colour is the value at the middle of the bin.
             # 2 px of surface between adjacent bars.
+            centres = (left[keep] + right[keep]) / 2
             ax.bar(
-                (left[keep] + right[keep]) / 2,
+                centres,
                 counts[keep],
                 width=(right[keep] - left[keep]) * 0.86,
-                color=GLYPH,
-                linewidth=0,
+                color=cover(centres),
+                edgecolor=GLYPH,
+                linewidth=0.6,
             )
             ax.set_ylim(0, counts.max() * 1.35)
             ax.text(
@@ -975,7 +982,8 @@ def fig_structs(w):
             )
             value_axis(ax)
 
-        return draw, list(counts[keep].astype(int))
+        # Python ints: a list of numpy integers prints as np.int64(3), ...
+        return draw, [int(c) for c in counts[keep]]
 
     def sample_pair(key, colour_of):
         """Two mini-maps of the oversampled cells lying in this one.
@@ -1026,12 +1034,23 @@ def fig_structs(w):
 
     def g_agg(ax):
         value_axis(ax)
+        # The span from min to max, coloured by the value at each point of it.
         ax.plot(
             [agg["min"], agg["max"]],
             [0.5, 0.5],
             color=GLYPH,
-            lw=5,
+            lw=6.2,
             solid_capstyle="round",
+        )
+        xs = np.linspace(agg["min"], agg["max"], 200)
+        ax.add_collection(
+            LineCollection(
+                [[(a, 0.5), (b, 0.5)] for a, b in zip(xs[:-1], xs[1:], strict=True)],
+                colors=cover((xs[:-1] + xs[1:]) / 2),
+                linewidths=4.6,
+                capstyle="round",
+                zorder=2,
+            )
         )
         ax.plot(
             [agg["mean"]], [0.5], "o", ms=8, color="white", mec=MUT, mew=1.8, zorder=3
@@ -1039,7 +1058,8 @@ def fig_structs(w):
         ax.set_ylim(0, 1)
         ax.text(agg["min"], 0.88, "min", size=7.5, color=MUT, ha="center")
         ax.text(agg["max"], 0.88, "max", size=7.5, color=MUT, ha="center")
-        ax.text(agg["mean"], 0.0, "mean", size=7.5, color=MUT, ha="center")
+        # above the span with the other two: below it, the label sits on the axis
+        ax.text(agg["mean"], 0.88, "mean", size=7.5, color=MUT, ha="center")
 
     row(
         0.868,
@@ -1051,7 +1071,10 @@ def fig_structs(w):
 
     def g_list(ax):
         value_axis(ax)
-        ax.vlines(lst, 0.18, 0.82, color=GLYPH, lw=1.1)
+        # One tick per pixel value, in that value's colour, over a neutral
+        # edge so the pale ones still show.
+        ax.vlines(lst, 0.18, 0.82, color=GLYPH, lw=2.4)
+        ax.vlines(lst, 0.2, 0.8, color=cover(lst), lw=1.4)
         ax.set_ylim(0, 1)
 
     row(
@@ -1284,28 +1307,45 @@ def quantise(paths):
             os.remove(q)
 
 
+# Each figure: the prefixes of the indexing runs it draws on, and whether it
+# needs the fetched source rasters.
+FIGURES = {
+    "raster2dggs-example": (("hero_", "disk_", "strip_"), True),
+    "sampling-strategies": (("samp_",), True),
+    "compaction-example": (("comp",), True),
+    "struct-outputs": (("struct_",), False),
+}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument(
         "--workdir", help="keep/reuse intermediate data here (default: temp dir)"
     )
+    ap.add_argument(
+        "--only",
+        action="append",
+        choices=sorted(FIGURES),
+        help="regenerate just this figure (repeatable); default: all of them",
+    )
     args = ap.parse_args()
     w = args.workdir or tempfile.mkdtemp(prefix="raster2dggs-figs-")
     os.makedirs(f"{w}/runs", exist_ok=True)
     print(f"workdir: {w}")
-    acquire(w)
+    figs = tuple(args.only or FIGURES)
+    # The struct figure is synthetic; the others fetch their source rasters.
+    if any(FIGURES[n][1] for n in figs):
+        acquire(w)
     synth(w)
-    index_all(w)
-    fig_hero(w, Style(f"{w}/hero.tif"))
-    fig_sampling(w, Style(f"{w}/as24_edge.tif"))
-    fig_compaction(w)
-    fig_structs(w)
-    figs = (
-        "raster2dggs-example",
-        "sampling-strategies",
-        "compaction-example",
-        "struct-outputs",
-    )
+    index_all(w, tuple(p for n in figs for p in FIGURES[n][0]))
+    if "raster2dggs-example" in figs:
+        fig_hero(w, Style(f"{w}/hero.tif"))
+    if "sampling-strategies" in figs:
+        fig_sampling(w, Style(f"{w}/as24_edge.tif"))
+    if "compaction-example" in figs:
+        fig_compaction(w)
+    if "struct-outputs" in figs:
+        fig_structs(w)
     quantise([f"{HERE}/{n}.png" for n in figs])
     for n in figs:
         print(f"{n}.png  {os.path.getsize(f'{HERE}/{n}.png') / 1024:.0f} KB")
