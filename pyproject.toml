@@ -80,6 +80,7 @@ rtea3h = ["dggal (>=0.0.7,<0.0.8)"]
 rtea7h = ["dggal (>=0.0.7,<0.0.8)"]
 rtea7h_z7 = ["dggal (>=0.0.7,<0.0.8)"]
 healpix = ["dggal (>=0.0.7,<0.0.8)"]
+gnosis = ["dggal (>=0.0.7,<0.0.8)"]
 # Convenience extras
 dggal = ["dggal (>=0.0.7,<0.0.8)"]
 all = [

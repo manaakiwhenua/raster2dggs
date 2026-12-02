@@ -682,3 +682,81 @@ class HEALPixRasterIndexer(DGGALRasterIndexer):
             **super().grid_metadata(),
             "identifiers": {"string": "DGGAL hierarchical", "uint64": "NUNIQ"},
         }
+
+
+class GNOSISGlobalGridRasterIndexer(DGGALRasterIndexer):
+    """
+    A raster indexer for the GNOSIS Global Grid, the reference grid of OGC API
+    - DGGS: nested rectangles aligned with longitude and latitude, four
+    children to a zone except three for a zone touching a pole. It is not
+    equal-area: zones of one level differ in area with latitude.
+    """
+
+    CODESPACE = _OGC_DGGRS + "GNOSISGlobalGrid"
+
+    def __init__(self, dggs: str):
+        super().__init__(dggs)
+        self._dggrs = dggal.GNOSISGlobalGrid()
+
+    @property
+    def dggrs(self) -> dggal.DGGRS:
+        return self._dggrs
+
+    def cell_to_children_size(self, cell, desired_resolution: int) -> int:
+        # From the library, not the refinement ratio: a zone touching a pole
+        # has three children.
+        zone = int(cell)
+        depth = desired_resolution - self.dggrs.getZoneLevel(zone)
+        return self.dggrs.countSubZones(zone, depth)
+
+    #: Longest stretch of a parallel, in degrees of longitude, drawn as one
+    #: straight segment. A parallel is a curve in every projection but
+    #: longitude/latitude; a chord of this span leaves a zone's area out by
+    #: about one part in 10,000.
+    MAX_PARALLEL_SEGMENT_DEG: float = 360 / 256
+
+    def cell_to_polygon(
+        self, cell, edgeRefinement: int = 0
+    ) -> shapely.geometry.Polygon:
+        """
+        The zone's boundary, with vertices added along its north and south
+        edges. DGGAL gives a zone's corners only, whatever the refinement,
+        since its edges are straight in longitude/latitude. Reprojected, a
+        corner-to-corner edge cuts across the parallel it stands for: by a
+        third of the area of a zone at a pole, which spans 90 degrees.
+
+        An edge is cut into a power-of-two number of equal segments. A zone
+        twice the width of those below it therefore has a vertex where they
+        meet, so neighbours share the vertices on their common edge.
+        """
+        zone = int(cell)
+        # A corner is a whole number of the level's steps from the origin.
+        # DGGAL returns it a few units in the last place away, and not the
+        # same few for two zones that share it; snapped, the shared corners
+        # and edges of neighbours are identical, with no slivers between.
+        step = 90 / 2 ** self.dggrs.getZoneLevel(zone)
+        corners = [
+            (round(float(p.lon) / step) * step, round(float(p.lat) / step) * step)
+            for p in self.dggrs.getZoneRefinedWGS84Vertices(zone, 0)
+        ]
+        ring = []
+        for (lon0, lat0), (lon1, lat1) in zip(
+            corners, corners[1:] + corners[:1], strict=True
+        ):
+            ring.append((lon0, lat0))
+            # A meridian is straight in any projection that will be used
+            # here, and an edge at a pole is a single place.
+            if lat0 != lat1 or abs(lat0) == 90:
+                continue
+            segments = 1
+            while abs(lon1 - lon0) / segments > self.MAX_PARALLEL_SEGMENT_DEG:
+                segments *= 2
+            ring.extend(
+                (lon0 + (lon1 - lon0) * i / segments, lat0) for i in range(1, segments)
+            )
+        return shapely.Polygon(ring)
+
+    def cell_area_m2(self, resolution: int, lat: float, lon: float) -> float:
+        # The zone's own area, not the area of the polygon above.
+        zone = self.dggrs.getZoneFromWGS84Centroid(resolution, dggal.GeoPoint(lat, lon))
+        return float(self.dggrs.getZoneArea(zone))

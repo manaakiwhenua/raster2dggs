@@ -206,6 +206,14 @@ SPECS: list[DGGS_Spec] = [
     DGGS_Spec(
         "healpix", "HEALPix", const.MIN_HEALPIX, const.MAX_HEALPIX, 5, int_cells=True
     ),
+    DGGS_Spec(
+        "gnosis",
+        "GNOSIS Global Grid",
+        const.MIN_GNOSIS,
+        const.MAX_GNOSIS,
+        8,
+        int_cells=True,
+    ),
 ]
 # NB use 5 for IS/VEA9R, and 10 for IS/VEA3H, and 8 for GNOSIS --- corresponds to ~64K sub-zones
 

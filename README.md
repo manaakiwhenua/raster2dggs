@@ -12,7 +12,7 @@ Currently this supports the following DGGSs:
 - [rHEALPix](https://datastore.landcareresearch.co.nz/dataset/rhealpix-discrete-global-grid-system)
 - [S2](http://s2geometry.io/)
 - [A5](https://a5geo.org/)
-- Via [DGGAL](https://github.com/IAAA-Lab/dggal): ISEA4R, ISEA9R, ISEA3H, ISEA7H, IVEA4R, IVEA9R, IVEA3H, IVEA7H, RTEA4R, RTEA9R, RTEA7H, HEALPix
+- Via [DGGAL](https://github.com/IAAA-Lab/dggal): ISEA4R, ISEA9R, ISEA3H, ISEA7H, IVEA4R, IVEA9R, IVEA3H, IVEA7H, RTEA4R, RTEA9R, RTEA7H, HEALPix, and the [GNOSIS Global Grid](https://www.opengis.net/def/dggrs/OGC/1.0/GNOSISGlobalGrid)
 
 > **A5 cell IDs** follow the [A5 v1 index](https://a5geo.org/docs/upgrade-guide) (pya5 ≥ 1.0). Output written by raster2dggs ≤ 0.18 carries v0 IDs: the cells are the same, but their IDs differ. Re-index the raster, or convert each existing ID with pya5's [`migrate`](https://a5geo.org/docs/api-reference/miscellaneous#migrate) function (`a5_migrate` in DuckDB).
 
@@ -39,6 +39,7 @@ Contributions (particularly for additional DGGSs), suggestions, bug reports and 
 - [Compaction](#compaction---compact)
 - [rHEALPix grids](#rhealpix-grids---grid)
 - [Integer cell IDs](#integer-cell-ids---cell-id-uint64)
+- [GNOSIS Global Grid](#gnosis-global-grid---gnosis)
 - [Output metadata](#output-metadata)
 - [Parallelism](#parallelism---jobs)
 - [Remote inputs](#remote-inputs)
@@ -82,6 +83,7 @@ Options:
 Commands:
   a5          Index raster data into the A5 DGGS
   geohash     Index raster data into the Geohash DGGS
+  gnosis      Index raster data into the GNOSIS Global Grid DGGS
   h3          Index raster data into the H3 DGGS
   healpix     Index raster data into the HEALPix DGGS
   isea3h      Index raster data into the ISEA3H DGGS
@@ -527,6 +529,16 @@ For most of these the integer is the same identifier the text form spells. Two a
 
 - **rHEALPix**: the integer is `level << 59 | row << 30 | column`, the OGC integer identifier on the default grid.
 - **HEALPix**: the text form is DGGAL's hierarchical identifier (such as `GB-EFC`) and the integer form is NUNIQ (`4 * 4^level + nested index`), the scheme that `healpy` and MOC files read.
+
+## GNOSIS Global Grid — `gnosis`
+
+The [GNOSIS Global Grid](https://www.opengis.net/def/dggrs/OGC/1.0/GNOSISGlobalGrid) is the reference grid of OGC API - DGGS: nested rectangles aligned with longitude and latitude. Three things set it apart from the other grids here:
+
+- **It is not equal-area.** Zones of one level differ in area with latitude: at level 6, from about 0.8 to 1.5 times the area of a zone on the equator, rising and falling as the zones widen in steps. Anything that depends on cell area, such as `--hist-normalize cell-area` or the auto-resolution modes, uses the area of the zone at that location.
+- **A zone touching a pole has three children**, where every other zone has four. `--compact` merges three there.
+- **Zones widen towards the poles**, in steps, so that they stay roughly square on the ground: the zone at a pole spans 90° of longitude at every level.
+
+A zone's north and south edges follow parallels, which are curves in any projection other than longitude/latitude. With `--geo polygon` a zone wider than about 1.4° therefore carries extra vertices along those edges, so that it keeps its shape when reprojected and shares its vertices with the narrower zones beside it.
 
 ## Output metadata
 
