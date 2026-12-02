@@ -47,23 +47,9 @@ class DGGALRasterIndexer(RasterIndexer):
         raise NotImplementedError
 
     @cache  # noqa: B019 -- keyed on self; fine since one instance lives per CLI invocation
-    def _get_parent(self, zone: int) -> int | None:
-        """
-        Get immediate parent with caching.
-        """
-        # NB  All zones of GNOSIS Global Grid and *9R have single parents, whereas *3H zones have one parent if they are a centroid child, and three parents otherwise if they are a vertex child.
-        # *7H zones have one parent "logically" but possibly more "geometrically". *7H zones are considered to have only one parent for the purposes of this tool, which conforms to the same assumption as H3, which has a refinement ratio of 7.
-        # See dggrs.getMaxParents()
-        if self.dggs in ("isea3h", "ivea3h", "rtea3h"):
-            centroid_parent = self.dggrs.getZoneCentroidParent(zone)
-            if centroid_parent != DGGAL_NULL_ZONE:
-                return centroid_parent
-
-        parents = self.dggrs.getZoneParents(zone)
-        parent = next(
-            (p for p in parents if self.dggrs.isZoneCentroidChild(zone)), parents[0]
-        )
-        return int(parent)
+    def _get_parent(self, zone: int) -> int:
+        """A zone's parent, cached. A zone of a nested grid has exactly one."""
+        return int(self.dggrs.getZoneParents(zone)[0])
 
     def _get_ancestor(self, zone: int, levels_up: int = 1) -> int:
         """Get ancestor by repeatedly calling cached parent lookup."""
@@ -99,9 +85,6 @@ class DGGALRasterIndexer(RasterIndexer):
         current_resolution = self.dggrs.getZoneLevel(zone)
         depth = desired_resolution - current_resolution
 
-        if self.dggs in ("isea3h", "ivea3h", "rtea3h"):
-            return self.dggrs.countSubZones(zone, depth)
-
         return self.dggrs.getRefinementRatio() ** depth
 
     @staticmethod
@@ -118,56 +101,10 @@ class DGGALRasterIndexer(RasterIndexer):
         child_resolution = self.dggrs.getZoneLevel(int(next(iter(cells))))
         relative_depth = child_resolution - resolution
 
-        if self.dggs in ("isea3h", "ivea3h", "rtea3h"):
-            all_parents = []
-            for cell in cells:
-                # Get ancestors via all parent paths
-                ancestors = self._get_all_ancestors_3h(int(cell), relative_depth)
-                all_parents.extend(int(a) for a in ancestors)
-            return all_parents
-
         return map(
             lambda cell: int(self._get_ancestor(int(cell), relative_depth)),
             cells,
         )
-
-    def single_parent_cells(self, cells, resolution: int) -> map:
-        """
-        Override: always return exactly one parent per cell.
-
-        For 3H grids, parent_cells() returns all ancestors (up to 3^depth per
-        cell) to support compaction. For partitioning in --transfer sample we only need
-        one representative parent — the centroid-parent path, which is what
-        _get_ancestor already uses for all DGGAL grids.
-        """
-        child_resolution = self.dggrs.getZoneLevel(int(next(iter(cells))))
-        relative_depth = child_resolution - resolution
-        return map(
-            lambda cell: int(self._get_ancestor(int(cell), relative_depth)),
-            cells,
-        )
-
-    def _get_all_ancestors_3h(self, zone: int, levels_up: int) -> set:
-        """
-        For 3H DGGRS, get all ancestors at specified level via all parent paths.
-        A vertex child has 3 parents, so this returns up to 3^levels_up ancestors.
-        """
-        if levels_up == 0:
-            return {zone}
-
-        # Get immediate parents
-        parents = map(int, self.dggrs.getZoneParents(zone))
-
-        if levels_up == 1:
-            return set(parents)
-
-        # Recursively get ancestors through all parent paths
-        all_ancestors = set()
-        for parent in parents:
-            ancestors = self._get_all_ancestors_3h(parent, levels_up - 1)
-            all_ancestors.update(ancestors)
-
-        return all_ancestors
 
     def expected_count(self, parent: str, resolution: int):
         """
@@ -239,146 +176,118 @@ class DGGALRasterIndexer(RasterIndexer):
         )
         return shapely.Polygon(tuple([(p.lon, p.lat) for p in geo_points]))
 
+
+class DGGALHexRasterIndexer(DGGALRasterIndexer):
+    """
+    The hexagonal grids: ISEA/IVEA/RTEA 7H and 3H. A zone has several
+    parents and its sub-zones overlap its neighbours', so the hierarchy used
+    here is the tree of primary parents: a zone's primary children are the
+    sub-zones whose primary parent it is (seven on 7H, six for a pentagon;
+    one or seven on 3H).
+
+    Partitioning already follows that tree (_get_parent). Compaction does
+    too: an ancestor replaces its primary descendants once all are present
+    with equal values. A partition holds exactly the primary descendants of
+    its cell, so the result is the same whether a dataset is compacted whole
+    or one partition at a time, and no compacted cell overlaps another.
+    DGGAL's own rule, by sub-zones, has neither property: six of a 7H zone's
+    thirteen sub-zones belong to neighbouring partitions.
+    """
+
+    COMPACTION_EXPANSION = "primary-children"
+    #: Levels merged per compaction step. One on 7H. Two on 3H, where a
+    #: third of zones have seven primary children and the rest a single one,
+    #: but every zone's primary grandchildren are a full set.
+    COMPACTION_STEP = 1
+
+    @cache  # noqa: B019 -- keyed on self; fine since one instance lives per CLI invocation
+    def _get_parent(self, zone: int) -> int:
+        """
+        A zone's primary parent, cached: of its up to three parents, the one
+        DGGAL designates (getZonePrimaryParent, which is not the parent on a
+        nested grid). Using only that one makes a hexagonal grid a tree, as
+        H3 is, for partitioning and for compaction.
+        """
+        return int(self.dggrs.getZonePrimaryParent(zone))
+
+    @lru_cache(maxsize=1 << 17)  # noqa: B019 -- keyed on self, one per run
+    def _primary_children(self, zone: int) -> tuple[int, ...]:
+        return tuple(
+            int(sub)
+            for sub in self.dggrs.getSubZones(zone, 1)
+            if self._get_parent(int(sub)) == zone
+        )
+
+    def _primary_descendants(self, zone: int, depth: int) -> list[int]:
+        frontier = [zone]
+        for _ in range(depth):
+            frontier = [c for z in frontier for c in self._primary_children(z)]
+        return frontier
+
+    def cell_to_children_size(self, cell, desired_resolution: int) -> int:
+        zone = int(cell)
+        depth = desired_resolution - self.dggrs.getZoneLevel(zone)
+        return len(self._primary_descendants(zone, depth)) if depth >= 0 else 0
+
     def compaction(
         self, df: pd.DataFrame, resolution: int, parent_res: int
     ) -> pd.DataFrame:
-        if self.dggs in ("isea3h", "ivea3h", "rtea3h"):
-            return self._compaction_3h(df, resolution, parent_res)
-        return super().compaction(df, resolution, parent_res)
-
-    def _compaction_3h(
-        self, df: pd.DataFrame, resolution: int, parent_res: int
-    ) -> pd.DataFrame:
         """
-        Compact cells with identical values for multi-parent DGGRS (refinement ratio 3).
-
-        For hexagonal grids with refinement ratio 3 (ISEA3H, IVEA3H, RTEA3H), vertex
-        children have multiple parents in the hierarchy.
-        The same logic should apply for the *4H case.
-
-        This method performs bottom-up compaction where:
-
-        1. Cells are grouped by their band values
-        2. For each level from finest (resolution) to coarsest (parent_res):
-            - A parent cell replaces its children if ALL children are present and share
-              identical values across all bands
-        3. A child cell is removed only if ALL of its parents successfully compact
-        4. Vertex children can contribute to multiple parent compactions simultaneously
-
-        This approach respects the multi-parent topology while maximizing data reduction,
-        ensuring that regions with homogeneous values are represented at the coarsest
-        appropriate level.
-
-        Args:
-            df: DataFrame indexed by fine-resolution cell IDs with band value columns
-            resolution: Finest resolution level of input cells
-            parent_res: Coarsest resolution level to compact to (lower limit)
-
-        Returns:
-            DataFrame with compacted cells at mixed resolutions (between parent_res and
-            resolution), maintaining the fine-resolution column as index and including
-            the parent_res ancestor for partitioning.
-
-        Note:
-            For single-parent DGGRS, use the standard compaction method.
+        Replace complete sets of primary descendants that share every band
+        value with their ancestor COMPACTION_STEP levels up, from the finest
+        level towards parent_res. Every input cell is at ``resolution``.
         """
-
+        cells = [int(c) for c in self.valid_set(set(df.index))]
+        if not cells:
+            return df
+        step = self.COMPACTION_STEP
         band_cols = self.band_cols(df)
-        index_col = self.index_col(resolution)
-        partition_col = self.partition_col(parent_res)
-
-        @lru_cache(maxsize=100000)
-        def get_level(cell_id) -> int:
-            return self.dggrs.getZoneLevel(int(cell_id))
-
-        @lru_cache(maxsize=100000)
-        def get_parents(cell_id) -> tuple:
-            return tuple(int(p) for p in self.dggrs.getZoneParents(int(cell_id)))
-
-        @lru_cache(maxsize=10000)
-        def get_child_count(parent_id) -> int:
-            return self.dggrs.countSubZones(int(parent_id), 1)
-
-        # Column-wise extraction: a row Series would promote uint64 zone IDs
-        # to float64 alongside the float bands, rounding them.
-        cell_data = df[[partition_col] + band_cols].to_dict("index")
-        active_cells = set(df.index)
-
-        # Compact level by level from fine to coarse
-        for current_level in range(resolution, parent_res, -1):
-            level_cells = {
-                cid for cid in active_cells if get_level(cid) == current_level
-            }
-
-            if not level_cells:
-                continue
-
-            # Build parent->children and child->parents mappings
-            parent_groups = {}
-            child_to_parents = {}
-
-            for child_id in level_cells:
-                parents = get_parents(child_id)
-                child_to_parents[child_id] = parents
-
-                for parent_id in parents:
-                    parent_groups.setdefault(parent_id, []).append(child_id)
-
-            # Identify compactable parents (all children present with equal values)
-            compactable = {}
-            for parent_id, children in parent_groups.items():
-                if len(children) != get_child_count(parent_id):
+        # Compared through _freeze: multi-aggregation dicts may hold pd.NA, on
+        # which plain == raises rather than returning a bool.
+        values = dict(
+            zip(
+                (int(c) for c in df.index),
+                zip(*(map(_freeze, df[b].tolist()) for b in band_cols), strict=True),
+                strict=True,
+            )
+        )
+        # Each surviving zone, and the input cell whose row stands for it.
+        row_of = {c: c for c in cells}
+        level, at_level = resolution, set(cells)
+        while level - step >= parent_res and at_level:
+            merged = set()
+            for ancestor in {self._get_ancestor(z, step) for z in at_level}:
+                descendants = self._primary_descendants(ancestor, step)
+                if not at_level.issuperset(descendants):
                     continue
-
-                # Check if all band values are equal across children. Compared
-                # through _freeze: multi-aggregation dicts may hold pd.NA, on
-                # which plain == raises rather than returning a bool.
-                first_data = cell_data[children[0]]
-                if all(
-                    all(
-                        _freeze(cell_data[c][band]) == _freeze(first_data[band])
-                        for c in children
-                    )
-                    for band in band_cols
-                ):
-                    # compactable[parent_id] = (children, first_data.copy())
-                    compactable[parent_id] = first_data.copy()
-
-            # Remove children where ALL parents compact
-            children_to_remove = {
-                child
-                for child, parents in child_to_parents.items()
-                if all(parent in compactable for parent in parents)
-            }
-
-            # Update active cells
-            active_cells -= children_to_remove
-            for child_id in children_to_remove:
-                del cell_data[child_id]
-
-            # Add compacted parents
-            for parent_id, data in compactable.items():
-                cell_data[parent_id] = data
-                active_cells.add(parent_id)
-
-        # Build result dataframe with both fine and parent resolution columns
-        if not active_cells:
-            return pd.DataFrame(
-                columns=[index_col, partition_col] + band_cols
-            ).set_index(index_col)
-
-        result_data = [
-            {
-                index_col: cid,
-                **cell_data[cid],
-            }
-            for cid in active_cells
+                value = values[descendants[0]]
+                if any(values[d] != value for d in descendants[1:]):
+                    continue
+                row_of[ancestor] = row_of[descendants[0]]
+                values[ancestor] = value
+                for d in descendants:
+                    del row_of[d]
+                merged.add(ancestor)
+            # only a zone formed at this step can be merged again
+            at_level = merged
+            level -= step
+        # Rows are taken whole from the input, so every column keeps its
+        # dtype, and relabelled with an explicit uint64 array: an index built
+        # from Python ints would be inferred as int64 and overflow.
+        result = df.loc[
+            np.fromiter(row_of.values(), dtype=np.uint64, count=len(row_of))
         ]
-
-        result = pd.DataFrame(result_data).set_index(index_col)
-        result.index = result.index.astype(df.index.dtype)
-        result[partition_col] = result[partition_col].astype(df[partition_col].dtype)
+        result.index = pd.Index(
+            np.fromiter(row_of.keys(), dtype=np.uint64, count=len(row_of)),
+            name=df.index.name,
+        )
         return result
+
+
+class DGGAL3HRasterIndexer(DGGALHexRasterIndexer):
+    """Aperture 3, compacted two levels at a time (as an aperture-9 grid)."""
+
+    COMPACTION_STEP = 2
 
 
 class ISEA4RRasterIndexer(DGGALRasterIndexer):
@@ -441,13 +350,12 @@ class IVEA9RRasterIndexer(DGGALRasterIndexer):
         return self._dggrs
 
 
-class ISEA3HRasterIndexer(DGGALRasterIndexer):
+class ISEA3HRasterIndexer(DGGAL3HRasterIndexer):
     """
     A raster indexer for the ISEA3H DGGS, an equal area hexagonal grid with a refinement ratio of 3 defined in the ISEA projection.
     """
 
     CODESPACE = _OGC_DGGRS + "ISEA3H"
-    COMPACTION_EXPANSION = "sub-zones"
 
     def __init__(self, dggs: str):
         super().__init__(dggs)
@@ -458,13 +366,12 @@ class ISEA3HRasterIndexer(DGGALRasterIndexer):
         return self._dggrs
 
 
-class IVEA3HRasterIndexer(DGGALRasterIndexer):
+class IVEA3HRasterIndexer(DGGAL3HRasterIndexer):
     """
     A raster indexer for the IVEA3H DGGS, an equal area hexagonal grid with a refinement ratio of 3 defined in the IVEA projection, using the same global indexing and sub-zone ordering as for ISEA3H.
     """
 
     CODESPACE = _OGC_DGGRS + "IVEA3H"
-    COMPACTION_EXPANSION = "sub-zones"
 
     def __init__(self, dggs: str):
         super().__init__(dggs)
@@ -475,13 +382,12 @@ class IVEA3HRasterIndexer(DGGALRasterIndexer):
         return self._dggrs
 
 
-class ISEA7HRasterIndexer(DGGALRasterIndexer):
+class ISEA7HRasterIndexer(DGGALHexRasterIndexer):
     """
     A raster indexer for the ISEA7H DGGS, an equal area hexagonal grid with a refinement ratio of 7 defined in the ISEA projection.
     """
 
     CODESPACE = _OGC_DGGRS + "ISEA7H"
-    COMPACTION_EXPANSION = "primary-children"
 
     def __init__(self, dggs: str):
         super().__init__(dggs)
@@ -492,13 +398,12 @@ class ISEA7HRasterIndexer(DGGALRasterIndexer):
         return self._dggrs
 
 
-class IVEA7HRasterIndexer(DGGALRasterIndexer):
+class IVEA7HRasterIndexer(DGGALHexRasterIndexer):
     """
     A raster indexer for the IVEA7H DGGS, an equal area hexagonal grid with a refinement ratio of 7 defined in the ISEA projection.
     """
 
     CODESPACE = _OGC_DGGRS + "IVEA7H"
-    COMPACTION_EXPANSION = "primary-children"
 
     def __init__(self, dggs: str):
         super().__init__(dggs)
@@ -509,12 +414,10 @@ class IVEA7HRasterIndexer(DGGALRasterIndexer):
         return self._dggrs
 
 
-class ISEA7HZ7RasterIndexer(DGGALRasterIndexer):
+class ISEA7HZ7RasterIndexer(DGGALHexRasterIndexer):
     """
     A raster indexer for the ISEA7H DGGS, which has the same Discrete Global Grid Hierarchy (DGGH) and sub-zone order as ISEA7H, but using the Z7 indexing for interoperability with DGGRID and IGEO7.
     """
-
-    COMPACTION_EXPANSION = "primary-children"
 
     def __init__(self, dggs: str):
         super().__init__(dggs)
@@ -525,12 +428,10 @@ class ISEA7HZ7RasterIndexer(DGGALRasterIndexer):
         return self._dggrs
 
 
-class IVEA7HZ7RasterIndexer(DGGALRasterIndexer):
+class IVEA7HZ7RasterIndexer(DGGALHexRasterIndexer):
     """
     A raster indexer for the ISEA7H DGGS, which has the same Discrete Global Grid Hierarchy (DGGH) and sub-zone order as ISEA7H, but using the Z7 indexing for interoperability with DGGRID and IGEO7.
     """
-
-    COMPACTION_EXPANSION = "primary-children"
 
     def __init__(self, dggs: str):
         super().__init__(dggs)
@@ -569,12 +470,10 @@ class RTEA9RRasterIndexer(DGGALRasterIndexer):
         return self._dggrs
 
 
-class RTEA3HRasterIndexer(DGGALRasterIndexer):
+class RTEA3HRasterIndexer(DGGAL3HRasterIndexer):
     """
     A raster indexer for the RTEA3H DGGS, an equal area hexagonal grid with a refinement ratio of 3 defined in the RTEA projection using the same global indexing and sub-zone ordering as for ISEA3H.
     """
-
-    COMPACTION_EXPANSION = "sub-zones"
 
     def __init__(self, dggs: str):
         super().__init__(dggs)
@@ -585,12 +484,10 @@ class RTEA3HRasterIndexer(DGGALRasterIndexer):
         return self._dggrs
 
 
-class RTEA7HRasterIndexer(DGGALRasterIndexer):
+class RTEA7HRasterIndexer(DGGALHexRasterIndexer):
     """
     A raster indexer for the RTEA7H DGGS, an equal-area hexagonal grid with a refinement ratio of 7 defined in the RTEA projection transformed using the same global indexing and sub-zone ordering as for ISEA7H.
     """
-
-    COMPACTION_EXPANSION = "primary-children"
 
     def __init__(self, dggs: str):
         super().__init__(dggs)
@@ -601,12 +498,10 @@ class RTEA7HRasterIndexer(DGGALRasterIndexer):
         return self._dggrs
 
 
-class RTEA7HZ7RasterIndexer(DGGALRasterIndexer):
+class RTEA7HZ7RasterIndexer(DGGALHexRasterIndexer):
     """
     A raster indexer for the RTEA7H DGGS, an equal-area hexagonal grid with a refinement ratio of 7 defined in the RTEA projection transformed using the same global indexing and sub-zone ordering as for ISEA7H.
     """
-
-    COMPACTION_EXPANSION = "primary-children"
 
     def __init__(self, dggs: str):
         super().__init__(dggs)

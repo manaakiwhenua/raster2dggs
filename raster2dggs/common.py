@@ -1493,6 +1493,19 @@ def initial_index(
             f"locators), or integer support has not been implemented for it yet."
         )
 
+    short = (int(resolution) - int(parent_res)) % indexer.COMPACTION_STEP
+    if kwargs.get("compact") and short:
+        LOGGER.warning(
+            "%s compacts %d levels at a time: with -r %d -pr %d the coarsest "
+            "compacted cell is level %d, not %d",
+            dggs,
+            indexer.COMPACTION_STEP,
+            int(resolution),
+            int(parent_res),
+            int(parent_res) + short,
+            int(parent_res),
+        )
+
     LOGGER.info(
         "Indexing %s at %s resolution %d, parent resolution %d",
         raster_input,
