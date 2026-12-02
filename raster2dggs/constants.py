@@ -79,6 +79,10 @@ MIN_HEALPIX, MAX_HEALPIX = (
     0,
     26,
 )
+MIN_GNOSIS, MAX_GNOSIS = (
+    0,
+    28,
+)
 
 DEFAULT_NAME: str = "value"
 
@@ -118,6 +122,7 @@ def zero_padding(dggs: str) -> int:
         "rtea7h": MAX_RTEA7H,
         "rtea7h_z7": MAX_RTEA7H_Z7,
         "healpix": MAX_HEALPIX,
+        "gnosis": MAX_GNOSIS,
     }
     max_res = max_res_lookup.get(dggs)
     if max_res is None:

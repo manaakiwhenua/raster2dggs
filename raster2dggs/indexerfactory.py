@@ -97,6 +97,11 @@ INDEXER_LOOKUP: dict[str, tuple[str, str, str]] = {
         "HEALPixRasterIndexer",
         "dggal",
     ),
+    "gnosis": (
+        "raster2dggs.indexers.dggalrasterindexer",
+        "GNOSISGlobalGridRasterIndexer",
+        "dggal",
+    ),
 }
 
 

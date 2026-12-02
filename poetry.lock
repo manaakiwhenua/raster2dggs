@@ -235,7 +235,7 @@ files = [
     {file = "cffi-2.1.1-cp315-cp315t-win_arm64.whl", hash = "sha256:d18e5ac0f2f03f4f518d3e23db0f0cad7faa1da8620e9c09461d443bbf6e6692"},
     {file = "cffi-2.1.1.tar.gz", hash = "sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be"},
 ]
-markers = {main = "extra == \"isea4r\" or extra == \"isea9r\" or extra == \"isea3h\" or extra == \"isea7h\" or extra == \"isea7h-z7\" or extra == \"ivea4r\" or extra == \"ivea9r\" or extra == \"ivea3h\" or extra == \"ivea7h\" or extra == \"ivea7h-z7\" or extra == \"rtea4r\" or extra == \"rtea9r\" or extra == \"rtea3h\" or extra == \"rtea7h\" or extra == \"rtea7h-z7\" or extra == \"healpix\" or extra == \"dggal\" or extra == \"all\"", dev = "platform_machine != \"ppc64le\" and platform_machine != \"s390x\" and sys_platform == \"linux\" and platform_python_implementation != \"PyPy\""}
+markers = {main = "extra == \"isea4r\" or extra == \"isea9r\" or extra == \"isea3h\" or extra == \"isea7h\" or extra == \"isea7h-z7\" or extra == \"ivea4r\" or extra == \"ivea9r\" or extra == \"ivea3h\" or extra == \"ivea7h\" or extra == \"ivea7h-z7\" or extra == \"rtea4r\" or extra == \"rtea9r\" or extra == \"rtea3h\" or extra == \"rtea7h\" or extra == \"rtea7h-z7\" or extra == \"healpix\" or extra == \"gnosis\" or extra == \"dggal\" or extra == \"all\"", dev = "platform_machine != \"ppc64le\" and platform_machine != \"s390x\" and sys_platform == \"linux\" and platform_python_implementation != \"PyPy\""}
 
 [package.dependencies]
 pycparser = {version = "*", markers = "implementation_name != \"PyPy\""}
@@ -612,7 +612,7 @@ description = "The Discrete Global Grid Abstraction Library (DGGAL)"
 optional = true
 python-versions = "*"
 groups = ["main"]
-markers = "extra == \"isea4r\" or extra == \"isea9r\" or extra == \"isea3h\" or extra == \"isea7h\" or extra == \"isea7h-z7\" or extra == \"ivea4r\" or extra == \"ivea9r\" or extra == \"ivea3h\" or extra == \"ivea7h\" or extra == \"ivea7h-z7\" or extra == \"rtea4r\" or extra == \"rtea9r\" or extra == \"rtea3h\" or extra == \"rtea7h\" or extra == \"rtea7h-z7\" or extra == \"healpix\" or extra == \"dggal\" or extra == \"all\""
+markers = "extra == \"isea4r\" or extra == \"isea9r\" or extra == \"isea3h\" or extra == \"isea7h\" or extra == \"isea7h-z7\" or extra == \"ivea4r\" or extra == \"ivea9r\" or extra == \"ivea3h\" or extra == \"ivea7h\" or extra == \"ivea7h-z7\" or extra == \"rtea4r\" or extra == \"rtea9r\" or extra == \"rtea3h\" or extra == \"rtea7h\" or extra == \"rtea7h-z7\" or extra == \"healpix\" or extra == \"gnosis\" or extra == \"dggal\" or extra == \"all\""
 files = [
     {file = "dggal-0.0.7-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:7b7cc6d2996a4e54bff5e3ea3c5f9945a647cb9699a25628935c7ab9e8c6853c"},
     {file = "dggal-0.0.7-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:65eb12e3c639d8cda2795fa05719b879aec08153e5b3bb82923999731ca882f9"},
@@ -705,7 +705,7 @@ description = "eC Runtime Library"
 optional = true
 python-versions = "*"
 groups = ["main"]
-markers = "extra == \"isea4r\" or extra == \"isea9r\" or extra == \"isea3h\" or extra == \"isea7h\" or extra == \"isea7h-z7\" or extra == \"ivea4r\" or extra == \"ivea9r\" or extra == \"ivea3h\" or extra == \"ivea7h\" or extra == \"ivea7h-z7\" or extra == \"rtea4r\" or extra == \"rtea9r\" or extra == \"rtea3h\" or extra == \"rtea7h\" or extra == \"rtea7h-z7\" or extra == \"healpix\" or extra == \"dggal\" or extra == \"all\""
+markers = "extra == \"isea4r\" or extra == \"isea9r\" or extra == \"isea3h\" or extra == \"isea7h\" or extra == \"isea7h-z7\" or extra == \"ivea4r\" or extra == \"ivea9r\" or extra == \"ivea3h\" or extra == \"ivea7h\" or extra == \"ivea7h-z7\" or extra == \"rtea4r\" or extra == \"rtea9r\" or extra == \"rtea3h\" or extra == \"rtea7h\" or extra == \"rtea7h-z7\" or extra == \"healpix\" or extra == \"gnosis\" or extra == \"dggal\" or extra == \"all\""
 files = [
     {file = "ecrt-0.0.7-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:d8320bc61c27ab2fe21c2c09986f94a646624990d8ab82d3012598528e49c3a8"},
     {file = "ecrt-0.0.7-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:ee1d0725e5d3c15d2f9f752a745bd9ff8ecd709d63db63a8e5a34ba11e0efc13"},
@@ -1695,7 +1695,7 @@ files = [
     {file = "pycparser-3.0-py3-none-any.whl", hash = "sha256:b727414169a36b7d524c1c3e31839a521725078d7b2ff038656844266160a992"},
     {file = "pycparser-3.0.tar.gz", hash = "sha256:600f49d217304a5902ac3c37e1281c9fe94e4d0489de643a9504c5cdfdfc6b29"},
 ]
-markers = {main = "(extra == \"isea4r\" or extra == \"isea9r\" or extra == \"isea3h\" or extra == \"isea7h\" or extra == \"isea7h-z7\" or extra == \"ivea4r\" or extra == \"ivea9r\" or extra == \"ivea3h\" or extra == \"ivea7h\" or extra == \"ivea7h-z7\" or extra == \"rtea4r\" or extra == \"rtea9r\" or extra == \"rtea3h\" or extra == \"rtea7h\" or extra == \"rtea7h-z7\" or extra == \"healpix\" or extra == \"dggal\" or extra == \"all\") and implementation_name != \"PyPy\"", dev = "platform_machine != \"ppc64le\" and platform_machine != \"s390x\" and sys_platform == \"linux\" and platform_python_implementation != \"PyPy\" and implementation_name != \"PyPy\""}
+markers = {main = "(extra == \"isea4r\" or extra == \"isea9r\" or extra == \"isea3h\" or extra == \"isea7h\" or extra == \"isea7h-z7\" or extra == \"ivea4r\" or extra == \"ivea9r\" or extra == \"ivea3h\" or extra == \"ivea7h\" or extra == \"ivea7h-z7\" or extra == \"rtea4r\" or extra == \"rtea9r\" or extra == \"rtea3h\" or extra == \"rtea7h\" or extra == \"rtea7h-z7\" or extra == \"healpix\" or extra == \"gnosis\" or extra == \"dggal\" or extra == \"all\") and implementation_name != \"PyPy\"", dev = "platform_machine != \"ppc64le\" and platform_machine != \"s390x\" and sys_platform == \"linux\" and platform_python_implementation != \"PyPy\" and implementation_name != \"PyPy\""}
 
 [[package]]
 name = "pygments"
@@ -2826,6 +2826,7 @@ a5 = ["pya5"]
 all = ["dggal", "h3", "maidenhead", "pya5", "python-geohash", "rhealpixdggs", "s2sphere"]
 dggal = ["dggal"]
 geohash = ["python-geohash"]
+gnosis = ["dggal"]
 h3 = ["h3"]
 healpix = ["dggal"]
 isea3h = ["dggal"]
@@ -2850,4 +2851,4 @@ s2 = ["s2sphere"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<4.0"
-content-hash = "03b6a1c32c36c188a365e4b25b715b44c09458da491d4e01f8607a0a42c58620"
+content-hash = "9e8621a242edf8178d4139fef6ede21705ba7d022d3891af2153fdd066e7e273"
