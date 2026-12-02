@@ -16,7 +16,7 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import click
 import click_log
@@ -850,6 +850,26 @@ def _read_stage1_parent(
     ).to_pandas()
 
 
+def _stage1_parents(pq_input, partition_col: str, cell_type: pa.DataType) -> list:
+    """The parent cells a Stage 1 store holds, in order, as values of
+    ``cell_type``.
+
+    Read from the names of the hive directories, which the writer makes one
+    per partition value: finding the same set from the rows costs a scan of
+    the whole store, about a gigabyte of memory per thousand parents.
+    """
+    prefix = f"{partition_col}="
+    with os.scandir(pq_input) as entries:
+        names = [
+            unquote(entry.name[len(prefix) :])
+            for entry in entries
+            if entry.name.startswith(prefix) and entry.is_dir()
+        ]
+    # Cast in Arrow: identifiers past 2^63 (S2 faces 4-5) need the unsigned
+    # type, and string cell IDs made only of digits must stay strings.
+    return sorted(pa.array(names, type=pa.string()).cast(cell_type).to_pylist())
+
+
 def _read_stage1_by_parent(
     pq_input, partition_col: str, cell_type: pa.DataType
 ) -> dd.DataFrame:
@@ -861,18 +881,7 @@ def _read_stage1_by_parent(
     grouping that guarantees it, and hold a bounded number of cells (see
     ``DGGS_Spec.default_parent_offset``).
     """
-    dataset = ds.dataset(
-        str(pq_input),
-        format="parquet",
-        partitioning=_stage1_partitioning(partition_col, cell_type),
-    )
-    parents = sorted(
-        set(
-            pa.compute.unique(
-                dataset.to_table(columns=[partition_col])[partition_col]
-            ).to_pylist()
-        )
-    )
+    parents = _stage1_parents(pq_input, partition_col, cell_type)
     LOGGER.debug("Stage 1 store spans %d parent cells", len(parents))
     meta = _read_stage1_parent(
         str(pq_input), partition_col, cell_type, parents[0]
