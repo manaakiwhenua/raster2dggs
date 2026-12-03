@@ -65,14 +65,13 @@ def test_index_points_matches_s2sphere(indexer, points, resolution, parent_res):
     ref_cells, ref_parents = _reference(lon, lat, resolution, parent_res)
 
     assert cells.dtype == np.uint64 and parents.dtype == np.uint64
-    bad = np.flatnonzero(cells != ref_cells)
-    assert bad.size == 0, (
-        f"{bad.size} cells differ, first at lon/lat {lon[bad[0]]}, {lat[bad[0]]}"
-    )
-    bad = np.flatnonzero(parents != ref_parents)
-    assert bad.size == 0, (
-        f"{bad.size} parents differ, first at lon/lat {lon[bad[0]]}, {lat[bad[0]]}"
-    )
+    checks = {"cells": (cells, ref_cells), "parents": (parents, ref_parents)}
+    for name, (got, want) in checks.items():
+        bad = np.flatnonzero(got != want)
+        if bad.size:
+            pytest.fail(
+                f"{bad.size} {name} differ at lon/lat {lon[bad[0]]}, {lat[bad[0]]}"
+            )
 
 
 def test_index_points_keeps_faces_4_and_5_above_int64(indexer):
