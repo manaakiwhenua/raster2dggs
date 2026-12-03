@@ -54,8 +54,17 @@ def test_valid_set_filters_na_and_empty(indexer):
 
 @pytest.mark.parametrize("cell", ["N", "Q3", "Q333", "S001450634"])
 def test_parent_cells_matches_rhp_to_parent(indexer, cell):
-    for res in range(0, len(cell) + 2):
+    for res in range(len(cell)):
         assert indexer.parent_cells({cell}, res) == [rhpw.rhp_to_parent(cell, res)]
+
+
+@pytest.mark.parametrize("cell", ["Q3", "Q333", "S001450634"])
+def test_parent_cells_past_own_resolution_is_the_cell(indexer, cell):
+    # rhealpixdggs warns on this input; the indexer's string truncation does not.
+    for res in (len(cell), len(cell) + 1):
+        with pytest.warns(UserWarning, match="parent resolution"):
+            expected = rhpw.rhp_to_parent(cell, res)
+        assert indexer.parent_cells({cell}, res) == [expected]
 
 
 def test_base_cell_is_its_own_parent(indexer):
