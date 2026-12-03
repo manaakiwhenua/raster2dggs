@@ -10,6 +10,77 @@ import shapely
 import raster2dggs.constants as const
 from raster2dggs.indexers.rasterindexer import RasterIndexer
 
+_MAX_LEVEL = s2sphere.CellId.MAX_LEVEL
+_MAX_SIZE = s2sphere.CellId.MAX_SIZE
+_POS_BITS = s2sphere.CellId.POS_BITS
+_LOOKUP_BITS = s2sphere.LOOKUP_BITS
+_LOOKUP_POS = np.array(s2sphere.LOOKUP_POS, dtype=np.uint64)
+
+# valid_face_xyz_to_uv by face: (numerator axis, sign) for u and v, over the
+# face's own axis as denominator. Same branch order as s2sphere.
+_U_AXIS = np.array([1, 0, 0, 2, 2, 1])
+_U_SIGN = np.array([1.0, -1.0, -1.0, 1.0, 1.0, -1.0])
+_V_AXIS = np.array([2, 2, 1, 1, 0, 0])
+_V_SIGN = np.array([1.0, 1.0, -1.0, 1.0, -1.0, -1.0])
+
+
+def _leaf_ids(lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
+    """Leaf (level 30) cell id of each lon/lat in degrees: s2sphere's
+    CellId.from_lat_lng, step for step, over the whole array at once."""
+    phi = np.radians(lat)
+    theta = np.radians(lon)
+    cosphi = np.cos(phi)
+    xyz = np.stack([np.cos(theta) * cosphi, np.sin(theta) * cosphi, np.sin(phi)])
+
+    # largest_abs_component breaks ties towards the later axis, unlike argmax.
+    a = np.abs(xyz)
+    face = np.where(
+        a[0] > a[1], np.where(a[0] > a[2], 0, 2), np.where(a[1] > a[2], 1, 2)
+    )
+    rows = np.arange(len(lon))
+    axis_val = xyz[face, rows]
+    face = np.where(axis_val < 0, face + 3, face)
+    u = _U_SIGN[face] * xyz[_U_AXIS[face], rows] / axis_val
+    v = _V_SIGN[face] * xyz[_V_AXIS[face], rows] / axis_val
+
+    i = _st_to_ij(_uv_to_st(u))
+    j = _st_to_ij(_uv_to_st(v))
+    return _from_face_ij(face.astype(np.uint64), i, j)
+
+
+def _uv_to_st(u: np.ndarray) -> np.ndarray:
+    # Quadratic projection. 1 - 3u for u < 0 equals 1 + 3|u| exactly in IEEE.
+    half = 0.5 * np.sqrt(1 + 3 * np.abs(u))
+    return np.where(u >= 0, half, 1 - half)
+
+
+def _st_to_ij(s: np.ndarray) -> np.ndarray:
+    return np.clip(np.floor(_MAX_SIZE * s), 0, _MAX_SIZE - 1).astype(np.uint64)
+
+
+def _from_face_ij(face: np.ndarray, i: np.ndarray, j: np.ndarray) -> np.ndarray:
+    """Hilbert-curve position from face-local (i, j), via the same 4-bit
+    lookup table s2sphere uses, walked in parallel across the array."""
+    n = face << np.uint64(_POS_BITS - 1)
+    bits = face & np.uint64(s2sphere.SWAP_MASK)
+    mask = np.uint64((1 << _LOOKUP_BITS) - 1)
+    orient = np.uint64(s2sphere.SWAP_MASK | s2sphere.INVERT_MASK)
+    for k in range(7, -1, -1):
+        shift = np.uint64(k * _LOOKUP_BITS)
+        bits = bits + (((i >> shift) & mask) << np.uint64(_LOOKUP_BITS + 2))
+        bits = bits + (((j >> shift) & mask) << np.uint64(2))
+        bits = _LOOKUP_POS[bits]
+        n = n | ((bits >> np.uint64(2)) << np.uint64(k * 2 * _LOOKUP_BITS))
+        bits = bits & orient
+    return n * np.uint64(2) + np.uint64(1)
+
+
+def _parent_ids(ids: np.ndarray, level: int) -> np.ndarray:
+    """The ancestor at ``level`` of each uint64 cell id, as s2sphere's
+    CellId.parent computes it, but over the whole array at once."""
+    lsb = np.uint64(1 << (2 * (_MAX_LEVEL - level)))
+    return (ids & ~(np.uint64(2) * lsb - np.uint64(1))) | lsb
+
 
 class S2RasterIndexer(RasterIndexer):
     """
@@ -29,19 +100,10 @@ class S2RasterIndexer(RasterIndexer):
         return [s2sphere.CellId(int(c)).to_token() for c in cells]
 
     def _index_points(self, x, y, resolution: int, parent_res: int):
-        cells = [
-            s2sphere.CellId.from_lat_lng(s2sphere.LatLng.from_degrees(lat, lon))
-            for lat, lon in zip(y.tolist(), x.tolist(), strict=True)
-        ]
-        n = len(cells)
-        return (
-            np.fromiter(
-                (c.parent(resolution).id() for c in cells), dtype=np.uint64, count=n
-            ),
-            np.fromiter(
-                (c.parent(parent_res).id() for c in cells), dtype=np.uint64, count=n
-            ),
+        leaves = _leaf_ids(
+            np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64)
         )
+        return _parent_ids(leaves, resolution), _parent_ids(leaves, parent_res)
 
     @staticmethod
     def cell_to_children_size(cell, desired_resolution: int) -> int:
