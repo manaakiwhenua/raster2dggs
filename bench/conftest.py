@@ -9,7 +9,6 @@ including IO, come from running the CLI with ``--profile`` instead.
 from __future__ import annotations
 
 import numpy as np
-import pandas as pd
 import pyproj
 import pytest
 import xarray as xr
@@ -118,19 +117,15 @@ def make_block():
 
 
 @pytest.fixture(scope="session")
-def make_wide():
-    """Build the wide frame ``_index_window`` receives: WGS84 x/y columns plus
-    one float column per band."""
+def make_points():
+    """Build what ``_index_points`` receives: WGS84 longitudes and latitudes of
+    a window's pixel centres, in row-major order."""
 
-    def _make(rows: int = 4096, bands: int = 3) -> pd.DataFrame:
-        rng = np.random.default_rng(seed=(rows, bands))
+    def _make(rows: int = 4096) -> tuple[np.ndarray, np.ndarray]:
         side = int(np.ceil(np.sqrt(rows)))
         lon0, lat0 = _LONLAT_ORIGIN
         grid_lon = np.tile(lon0 + np.arange(side) * _DLON, side)[:rows]
         grid_lat = np.repeat(lat0 - np.arange(side) * _DLAT, side)[:rows]
-        data = {"x": grid_lon, "y": grid_lat}
-        for band in range(1, bands + 1):
-            data[band] = rng.random(rows, dtype=np.float32) * 1000.0
-        return pd.DataFrame(data)
+        return grid_lon, grid_lat
 
     return _make

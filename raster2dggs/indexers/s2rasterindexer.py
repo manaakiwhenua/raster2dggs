@@ -28,20 +28,20 @@ class S2RasterIndexer(RasterIndexer):
     def cells_to_string(self, cells) -> list:
         return [s2sphere.CellId(int(c)).to_token() for c in cells]
 
-    def _index_window(self, wide, resolution: int, parent_res: int):
+    def _index_points(self, x, y, resolution: int, parent_res: int):
         cells = [
             s2sphere.CellId.from_lat_lng(s2sphere.LatLng.from_degrees(lat, lon))
-            for lat, lon in zip(wide["y"], wide["x"], strict=True)
+            for lat, lon in zip(y.tolist(), x.tolist(), strict=True)
         ]
         n = len(cells)
-        wide = wide.drop(columns=["x", "y"])
-        wide[self.index_col(resolution)] = np.fromiter(
-            (c.parent(resolution).id() for c in cells), dtype=np.uint64, count=n
+        return (
+            np.fromiter(
+                (c.parent(resolution).id() for c in cells), dtype=np.uint64, count=n
+            ),
+            np.fromiter(
+                (c.parent(parent_res).id() for c in cells), dtype=np.uint64, count=n
+            ),
         )
-        wide[self.partition_col(parent_res)] = np.fromiter(
-            (c.parent(parent_res).id() for c in cells), dtype=np.uint64, count=n
-        )
-        return wide
 
     @staticmethod
     def cell_to_children_size(cell, desired_resolution: int) -> int:

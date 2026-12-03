@@ -15,6 +15,7 @@ are not tested here.
 
 import threading
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -68,10 +69,11 @@ def assert_locked_during(monkeypatch):
     assert checked, "patched rhealpixdggs attribute was never actually called"
 
 
-def test_index_window_holds_lock(indexer, assert_locked_during):
+def test_index_points_holds_lock(indexer, assert_locked_during):
     assert_locked_during(rhpmod.WGS84_003_OGC, "cells_from_points")
-    wide = pd.DataFrame({"x": [170.5, 170.6], "y": [-40.5, -40.6]})
-    indexer._index_window(wide, resolution=6, parent_res=2)
+    indexer._index_points(
+        np.array([170.5, 170.6]), np.array([-40.5, -40.6]), resolution=6, parent_res=2
+    )
 
 
 def test_cells_in_bbox_holds_lock(indexer, assert_locked_during):

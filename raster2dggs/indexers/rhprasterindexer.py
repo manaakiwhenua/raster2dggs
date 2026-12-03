@@ -147,22 +147,15 @@ class RHPRasterIndexer(RasterIndexer):
         return np.asarray(self.grid.uint64_from_indices(list(cells)), dtype=np.uint64)
 
     @_locked
-    def _index_window(self, wide, resolution: int, parent_res: int):
+    def _index_points(self, x, y, resolution: int, parent_res: int):
         cells = pd.Series(
-            self.grid.cells_from_points(
-                wide["x"].to_numpy(), wide["y"].to_numpy(), resolution, plane=False
-            ),
-            index=wide.index,
-            dtype=object,
+            self.grid.cells_from_points(x, y, resolution, plane=False), dtype=object
         )
         # cells_from_points marks a point no cell contains with ""; as None it
         # is visible to the shared pd.isna-based nodata filtering.
         cells = cells.replace("", None)
-        wide = wide.drop(columns=["x", "y"])
-        wide[self.index_col(resolution)] = cells
         # Parents are index-string prefixes; .str propagates None.
-        wide[self.partition_col(parent_res)] = cells.str.slice(0, parent_res + 1)
-        return wide
+        return cells, cells.str.slice(0, parent_res + 1)
 
     def cell_to_children_size(self, cell, desired_resolution: int) -> int:
         """

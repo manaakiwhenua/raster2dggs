@@ -220,24 +220,20 @@ class TestIndexerOnTheHelpers:
     def indexer(self, request):
         return indexer_instance(request.param)
 
-    def test_index_window_takes_x_as_longitude_and_y_as_latitude(self, indexer):
+    def test_index_points_takes_x_as_longitude_and_y_as_latitude(self, indexer):
         grid = indexer.dggrs
         lons = np.array([172.5, 174.75, -70.25, 10.0])
         lats = np.array([-43.5, -41.25, 45.5, 80.0])
-        wide = pd.DataFrame({"x": lons, "y": lats, "band_1": [1.0, 2.0, 3.0, 4.0]})
-        out = indexer._index_window(wide, 8, 4)
+        cells, parents = indexer._index_points(lons, lats, 8, 4)
         want = [
             int(grid.getZoneFromWGS84Centroid(8, dggal.GeoPoint(lat, lon)))
             for lon, lat in zip(lons, lats, strict=True)
         ]
-        cells = out[indexer.index_col(8)]
         assert cells.dtype == np.uint64 and cells.tolist() == want
-        parents = out[indexer.partition_col(4)]
         assert parents.dtype == np.uint64
         for cell, parent in zip(cells.tolist(), parents.tolist(), strict=True):
             assert grid.getZoneLevel(parent) == 4
             assert indexer._get_ancestor(cell, 4) == parent
-        assert "x" not in out.columns and "y" not in out.columns
 
     def test_ancestors_match_walking_up_one_zone_at_a_time(self, indexer):
         grid = indexer.dggrs
@@ -380,20 +376,14 @@ class TestThreads:
         ]
         rng = np.random.default_rng(23)
         points = [
-            pd.DataFrame(
-                {
-                    "x": rng.uniform(165, 179, 300),
-                    "y": rng.uniform(-47, -34, 300),
-                    "band_1": np.arange(300.0),
-                }
-            )
+            (rng.uniform(165, 179, 300), rng.uniform(-47, -34, 300))
             for _ in range(self._THREADS)
         ]
 
         def work(indexer, i):
             """What one Stage 1 window and one Stage 2 partition ask of it."""
             chunk = chunks[i]
-            window = indexer._index_window(points[i].copy(), level + 1, level - 3)
+            cells, parents = indexer._index_points(*points[i], level + 1, level - 3)
             df = pd.DataFrame(
                 {
                     "band_1": np.full(len(chunk), 7.0, dtype=np.float32),
@@ -407,8 +397,8 @@ class TestThreads:
                 shapely.to_wkb(indexer.cells_to_points(chunk)).tolist(),
                 indexer._ancestors(chunk, 3).tolist(),
                 sorted(indexer.cells_in_bbox(*boxes[i], level - 1)),
-                window[indexer.index_col(level + 1)].tolist(),
-                window[indexer.partition_col(level - 3)].tolist(),
+                cells.tolist(),
+                parents.tolist(),
                 sorted(indexer.compaction(df, level, level - 4).index.tolist()),
             )
 
