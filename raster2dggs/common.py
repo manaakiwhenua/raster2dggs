@@ -40,6 +40,7 @@ import raster2dggs.constants as const
 import raster2dggs.histogram as histogram
 import raster2dggs.indexerfactory as idxfactory
 from raster2dggs import __version__
+from raster2dggs.frames import consolidated, with_columns
 from raster2dggs.interfaces import IRasterIndexer
 from raster2dggs.profiling import PROFILER
 from raster2dggs.transfers.assign_centers import _AssignCentersIndexer
@@ -467,7 +468,7 @@ def write_partition_as_geoparquet(
         geometry_types = []
 
     # Convert to WKB bytes (canonical encoding)
-    pdf["geometry"] = shapely.to_wkb(geoms, hex=False)
+    pdf = with_columns(pdf, {"geometry": shapely.to_wkb(geoms, hex=False)})
 
     schema = schema.append(pa.field("geometry", pa.binary()))
     table = pa.Table.from_pandas(pdf, schema=schema, preserve_index=True)
@@ -814,6 +815,9 @@ def _write_output(
         with TqdmCallback(desc="Writing GeoParquet"):
             dask.compute(*write_tasks)
     else:
+        # Dask's writer moves the index into a column of the frame it is
+        # given, an insert, so the frame it gets has its blocks merged.
+        ddf = ddf.map_partitions(consolidated, meta=ddf._meta)
         ddf.to_parquet(
             output,
             engine="pyarrow",

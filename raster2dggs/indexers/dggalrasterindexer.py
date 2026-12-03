@@ -81,16 +81,9 @@ class DGGALRasterIndexer(RasterIndexer):
             parent = self._get_parent(int(parent))
         return parent
 
-    def _index_window(self, wide, resolution: int, parent_res: int):
-        cells = direct.points_to_zones(
-            self.dggrs, resolution, wide["x"].to_numpy(), wide["y"].to_numpy()
-        )
-        wide = wide.drop(columns=["x", "y"])
-        wide[self.index_col(resolution)] = cells
-        wide[self.partition_col(parent_res)] = self._ancestors(
-            cells, resolution - parent_res
-        )
-        return wide
+    def _index_points(self, x, y, resolution: int, parent_res: int):
+        cells = direct.points_to_zones(self.dggrs, resolution, x, y)
+        return cells, self._ancestors(cells, resolution - parent_res)
 
     def cell_to_children_size(self, cell, desired_resolution: int) -> int:
         """

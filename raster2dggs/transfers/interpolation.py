@@ -26,6 +26,7 @@ import pyproj
 import rasterio as rio
 from rasterio.warp import transform_bounds
 
+from raster2dggs.frames import with_columns
 from raster2dggs.indexers.rasterindexer import _is_nan
 from raster2dggs.interfaces import IRasterIndexer
 from raster2dggs.profiling import PROFILER
@@ -198,11 +199,13 @@ class _SampleIndexer:
             )
         index_col = self.indexer.index_col(self.resolution)
         partition_col = self.indexer.partition_col(self.parent_res)
-        wide[index_col] = self.indexer.cell_array(cells)
         with PROFILER.phase("stage1.parent_cells"):
-            wide[partition_col] = self.indexer.cell_array(
+            parents = self.indexer.cell_array(
                 self.indexer.single_parent_cells(cells, self.parent_res)
             )
+        wide = with_columns(
+            wide, {index_col: self.indexer.cell_array(cells), partition_col: parents}
+        )
         if self.nodata_policy.lower() == "omit":
             wide = wide[~nd_mask].reset_index(drop=True)
         elif self.nodata_policy.lower() == "emit":

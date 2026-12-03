@@ -7,6 +7,7 @@ import pyarrow as pa
 import xarray as xr
 
 from .. import constants as const
+from ..frames import level_to_column
 from ..histogram import HistogramSpec, build_histogram
 from ..interfaces import IRasterIndexer
 from ..profiling import PROFILER
@@ -229,8 +230,19 @@ class RasterIndexer(IRasterIndexer):
             with PROFILER.phase("stage1.reproject"):
                 grid_x, grid_y = transformer.transform(grid_x, grid_y)
 
+        with PROFILER.phase("stage1.dggs_index"):
+            cells, parents = self._index_points(
+                np.asarray(grid_x, dtype=np.float64),
+                np.asarray(grid_y, dtype=np.float64),
+                resolution,
+                parent_res,
+            )
+
         with PROFILER.phase("stage1.build_frame"):
-            data = {"x": grid_x, "y": grid_y}
+            # Every column goes into the frame at construction. A column
+            # inserted afterwards adds a block to a frame that already has one
+            # per band, which pandas reports as fragmentation past 100 of them.
+            data = {}
             for band_id, col in cols.items():
                 # A band that is entirely nodata in this window is dropped, so
                 # the band labels below are mapped by band index rather than by
@@ -238,10 +250,9 @@ class RasterIndexer(IRasterIndexer):
                 if np.isnan(col).all():
                     continue
                 data[band_id] = col
+            data[self.index_col(resolution)] = cells
+            data[self.partition_col(parent_res)] = parents
             wide = pd.DataFrame(data, copy=False)
-
-        with PROFILER.phase("stage1.dggs_index"):
-            wide = self._index_window(wide, resolution, parent_res)
         bands = sorted(c for c in wide.columns if c in set(band_ids))
         if band_labels is None:
             rename_map = {b: str(b) for b in bands}
@@ -287,15 +298,18 @@ class RasterIndexer(IRasterIndexer):
         """
         return np.array([self.cell_to_polygon(c) for c in cells], dtype=object)
 
-    def _index_window(
+    def _index_points(
         self,
-        wide: pd.DataFrame,
+        x: np.ndarray,
+        y: np.ndarray,
         resolution: int,
         parent_res: int,
-    ) -> pd.DataFrame:
+    ) -> tuple:
         """
-        Receives a pivoted wide DataFrame with x/y columns and band value columns.
-        Must return it with x/y dropped and DGGS cell-index + parent-partition columns added.
+        The cell at ``resolution`` containing each point, and that cell's
+        parent at ``parent_res``: two sequences as long as the input, in its
+        order, in the backend's working cell form. ``x`` is longitude and
+        ``y`` latitude, in degrees.
         Needs to be implemented by child class.
         """
         raise NotImplementedError()
@@ -337,7 +351,7 @@ class RasterIndexer(IRasterIndexer):
                 gb = agg.round(decimals)
             else:
                 gb = agg.round(decimals).astype("Int64")
-            gb = gb.reset_index(level=0)
+            gb = level_to_column(gb)
             gb.index.name = index_col
             return gb
         else:
@@ -359,13 +373,10 @@ class RasterIndexer(IRasterIndexer):
                         r = r.astype(
                             {c: "Int64" for c in r.columns if c != partition_col}
                         )
-                per_agg[agg_name] = r.reset_index(level=0)
+                per_agg[agg_name] = level_to_column(r)
 
             base = next(iter(per_agg.values()))
-            result = pd.DataFrame(
-                {partition_col: base[partition_col]}, index=base.index
-            )
-            result.index.name = index_col
+            columns = {partition_col: base[partition_col].to_numpy()}
             agg_names = list(per_agg)
             for col in self.band_cols(base):
                 # Align each aggregation's column to the shared cell index once,
@@ -373,10 +384,12 @@ class RasterIndexer(IRasterIndexer):
                 # instead costs one hash lookup per cell per aggregation, which
                 # dominates the whole aggregation at realistic cell counts.
                 aligned = [per_agg[name][col].reindex(base.index) for name in agg_names]
-                result[col] = [
+                columns[col] = [
                     dict(zip(agg_names, values, strict=True))
                     for values in zip(*aligned, strict=True)
                 ]
+            result = pd.DataFrame(columns, index=base.index)
+            result.index.name = index_col
             return result
 
     def parent_groupby_nn(
@@ -413,7 +426,7 @@ class RasterIndexer(IRasterIndexer):
             ).columns
             if len(to_cast):
                 gb = gb.astype({c: "Int64" for c in to_cast})
-        gb = gb.reset_index(level=0)
+        gb = level_to_column(gb)
         gb.index.name = index_col
         return gb
 
@@ -471,7 +484,7 @@ class RasterIndexer(IRasterIndexer):
         partition_col = self.partition_col(parent_res)
         df = df.set_index(index_col)
         gb = df.groupby([partition_col, index_col], sort=False, observed=True).agg(list)
-        gb = gb.reset_index(level=0)
+        gb = level_to_column(gb)
         gb.index.name = index_col
         return gb
 

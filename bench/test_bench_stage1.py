@@ -15,30 +15,26 @@ from conftest import DGGS_NAMES, parent_res_for, resolution_for
 from raster2dggs.indexerfactory import indexer_instance
 
 _ROWS = 4096  # a 64x64 window's worth of valid pixels
-_BANDS = 3
 
 
 @pytest.mark.parametrize("dggs", DGGS_NAMES)
-def test_index_window_leaves_input_alone(make_wide, dggs):
-    """The benchmark below reuses one frame across rounds, which is only sound
-    because ``_index_window`` returns a new frame rather than modifying the one
-    it is given. Asserted rather than assumed: a backend that consumed its
-    input would make every round after the first measure a different, smaller
-    workload."""
+def test_index_points_leaves_input_alone(make_points, dggs):
+    """The benchmark below reuses one pair of arrays across rounds, which is
+    only sound because ``_index_points`` does not modify what it is given.
+    Asserted rather than assumed: a backend that did would make every round
+    after the first measure a different workload."""
     indexer = indexer_instance(dggs)
     resolution = resolution_for(dggs)
-    wide = make_wide(rows=64, bands=_BANDS)
-    before = wide.copy(deep=True)
-    indexer._index_window(wide, resolution, parent_res_for(dggs, resolution))
-    assert list(wide.columns) == list(before.columns)
-    assert np.array_equal(wide["x"].to_numpy(), before["x"].to_numpy())
-    assert len(wide) == len(before)
+    x, y = make_points(rows=64)
+    before = x.copy(), y.copy()
+    indexer._index_points(x, y, resolution, parent_res_for(dggs, resolution))
+    assert np.array_equal(x, before[0]) and np.array_equal(y, before[1])
 
 
 @pytest.mark.benchmark(group="dggs cell assignment")
 @pytest.mark.parametrize("dggs", DGGS_NAMES)
-def test_index_window(benchmark, make_wide, dggs):
-    """Cost of turning lon/lat into cell and parent-cell columns, per backend.
+def test_index_points(benchmark, make_points, dggs):
+    """Cost of turning lon/lat into cells and parent cells, per backend.
 
     This is the phase reported as ``stage1.dggs_index`` by ``--profile``, and
     the one a batched or native implementation would target. Divide by
@@ -47,12 +43,11 @@ def test_index_window(benchmark, make_wide, dggs):
     indexer = indexer_instance(dggs)
     resolution = resolution_for(dggs)
     parent_res = parent_res_for(dggs, resolution)
-    wide = make_wide(rows=_ROWS, bands=_BANDS)
+    x, y = make_points(rows=_ROWS)
 
-    result = benchmark(indexer._index_window, wide, resolution, parent_res)
+    cells, parents = benchmark(indexer._index_points, x, y, resolution, parent_res)
 
-    assert len(result) == _ROWS
-    assert indexer.index_col(resolution) in result.columns
+    assert len(cells) == len(parents) == _ROWS
 
 
 @pytest.mark.benchmark(group="stage 1 window, by band count")

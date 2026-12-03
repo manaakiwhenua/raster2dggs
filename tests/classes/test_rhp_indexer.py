@@ -21,34 +21,31 @@ def indexer():
     return rhpmod.RHPRasterIndexer("rhp")
 
 
-def test_index_window_maps_empty_sentinel_to_na(indexer, monkeypatch):
+def test_index_points_maps_empty_sentinel_to_na(indexer, monkeypatch):
     # cells_from_points returns "" for a point that no cell contains.
     monkeypatch.setattr(
         rhpmod.WGS84_003_OGC,
         "cells_from_points",
         lambda u, v, res, plane: np.array(["", "Q333333"], dtype=object),
     )
-    wide = pd.DataFrame({"x": [0.0, 170.5], "y": [0.0, -40.5], "band_1": [1.0, 2.0]})
-    out = indexer._index_window(wide, resolution=6, parent_res=2)
-    idx = out[indexer.index_col(6)]
-    parent = out[indexer.partition_col(2)]
+    idx, parent = indexer._index_points(
+        np.array([0.0, 170.5]), np.array([0.0, -40.5]), resolution=6, parent_res=2
+    )
     assert pd.isna(idx.iloc[0]) and pd.isna(parent.iloc[0])
     assert idx.iloc[1] == "Q333333" and parent.iloc[1] == "Q33"
-    assert "x" not in out.columns and "y" not in out.columns
 
 
-def test_index_window_agrees_with_scalar_wrapper(indexer):
+def test_index_points_agrees_with_scalar_wrapper(indexer):
     rng = np.random.default_rng(7)
     lons = rng.uniform(165, 180, 50)
     lats = rng.uniform(-47, -34, 50)
-    wide = pd.DataFrame({"x": lons, "y": lats, "band_1": np.arange(50.0)})
-    out = indexer._index_window(wide, resolution=8, parent_res=3)
+    cells, parents = indexer._index_points(lons, lats, resolution=8, parent_res=3)
     expected = [
         rhpw.geo_to_rhp(la, lo, 8, plane=False, dggs=indexer.grid)
         for la, lo in zip(lats, lons, strict=True)
     ]
-    assert list(out[indexer.index_col(8)]) == expected
-    assert list(out[indexer.partition_col(3)]) == [c[:4] for c in expected]
+    assert list(cells) == expected
+    assert list(parents) == [c[:4] for c in expected]
 
 
 def test_valid_set_filters_na_and_empty(indexer):
