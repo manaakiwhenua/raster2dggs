@@ -1,4 +1,5 @@
 import atexit
+import contextlib
 import dataclasses
 import errno
 import gc
@@ -945,6 +946,29 @@ def _render_cells_sorted(
     return _sort_by_cell(_render_cells(pdf, render, partition_col, dtype))
 
 
+def _set_arrow_threads(count: int) -> None:
+    """Size both of pyarrow's thread pools.
+
+    The pools are one pair per process, shared by every thread that calls
+    into Arrow, and Arrow sizes them itself: the CPU pool from what it takes
+    the machine to have, the IO pool to a fixed 8. Neither follows --jobs.
+    """
+    pa.set_cpu_count(count)
+    pa.set_io_thread_count(count)
+
+
+@contextlib.contextmanager
+def _arrow_threads(count: int):
+    """Run a block with pyarrow's thread pools at ``count`` threads each."""
+    before = pa.cpu_count(), pa.io_thread_count()
+    _set_arrow_threads(count)
+    try:
+        yield
+    finally:
+        pa.set_cpu_count(before[0])
+        pa.set_io_thread_count(before[1])
+
+
 def _stage2_scheduler(jobs: int) -> dict:
     """Dask configuration that bounds Stage 2 by --jobs, as Stage 1 is.
 
@@ -1028,6 +1052,9 @@ def address_boundary_issues(
         PROFILER.phase("stage2.total"),
         TqdmCallback(desc=tqdm_label),
         dask.config.set(_stage2_scheduler(jobs)),
+        # Dask's threads all read and write through Arrow's two pools, so
+        # these are the threads Arrow adds to Dask's, not a count per thread.
+        _arrow_threads(jobs),
     ):
         if transfer == const.Transfer.SAMPLE or transfer in const.OVERLAY_TRANSFER_KEYS:
             mp_func = indexer.parent_groupby_nn
@@ -1387,6 +1414,8 @@ def _setup_stage1_worker(cfg: dict) -> None:
 def _init_stage1_worker(cfg: dict) -> None:
     """``ProcessPoolExecutor`` initialiser: one call per worker process."""
     PROFILER.reset(enabled=cfg["profile"])
+    # A worker is one of --jobs processes and is meant to occupy one core.
+    _set_arrow_threads(1)
     _setup_stage1_worker(cfg)
     # A pool worker is never told when the run ends, and tearing GDAL/PROJ
     # objects down at interpreter shutdown is what caused the silent crash
@@ -1725,9 +1754,10 @@ def initial_index(
                             # cannot use.
                             _setup_stage1_worker(cfg)
                             try:
-                                for window_arg in window_args:
-                                    _run_stage1_window(window_arg)
-                                    pbar.update(1)
+                                with _arrow_threads(1):
+                                    for window_arg in window_args:
+                                        _run_stage1_window(window_arg)
+                                        pbar.update(1)
                             finally:
                                 _close_stage1_worker()
                 finally:

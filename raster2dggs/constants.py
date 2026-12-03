@@ -1,4 +1,4 @@
-import multiprocessing
+import os
 import tempfile
 from enum import StrEnum
 
@@ -86,9 +86,28 @@ MIN_GNOSIS, MAX_GNOSIS = (
 
 DEFAULT_NAME: str = "value"
 
+
+def available_cpus() -> int:
+    """The CPUs this process may run on, which is what a job scheduler or
+    ``taskset`` grants and can be far fewer than the machine has."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:  # not Linux
+        return os.cpu_count() or 1
+
+
+def default_jobs() -> int:
+    """Every CPU of a grant smaller than the machine, which is this process's
+    to use in full; otherwise all but one, leaving the machine a core."""
+    granted = available_cpus()
+    if granted < (os.cpu_count() or 1):
+        return granted
+    return max(1, granted - 1)
+
+
 DEFAULTS = {
     "compression": "snappy",
-    "jobs": (multiprocessing.cpu_count() - 1),
+    "jobs": default_jobs(),
     "aggfunc": "mean",
     "decimals": 1,
     "geo": "none",

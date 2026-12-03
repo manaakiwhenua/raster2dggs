@@ -486,8 +486,10 @@ def make_command(spec: DGGS_Spec):
         help=(
             "How many raster windows (Stage 1, worker processes) and parent "
             "cells (Stage 2, threads) are processed at once; memory scales "
-            "with it in both stages. The default is the number of available "
-            "cores minus one. 1 runs both stages inline, without a pool. "
+            "with it in both stages. The default is one fewer than the "
+            "machine's CPUs, or every CPU granted to the process when a job "
+            "scheduler grants it fewer than the machine has. 1 runs both "
+            "stages inline, without a pool. "
             "--processes and --threads are accepted as aliases."
         ),
     )
