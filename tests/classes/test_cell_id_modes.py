@@ -38,7 +38,8 @@ def test_spec_grid_default_agrees_with_indexer(spec):
 
 class TestCellIdInt:
     @pytest.fixture(scope="class")
-    def raster(self, tmp_path_factory):
+    @classmethod
+    def raster(cls, tmp_path_factory):
         path = tmp_path_factory.mktemp("cellid") / "uniform.tif"
         make_raster(str(path), _BOUNDS, _SIZE, pixel_value=42.0)
         return str(path)
