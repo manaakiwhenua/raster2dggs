@@ -180,10 +180,12 @@ Options:
                                   processes) and parent cells (Stage 2,
                                   threads) are processed at once; memory
                                   scales with it in both stages. The default
-                                  is the number of available cores minus one.
-                                  1 runs both stages inline, without a pool.
-                                  --processes and --threads are accepted as
-                                  aliases.
+                                  is one fewer than the machine's CPUs, or
+                                  every CPU granted to the process when a job
+                                  scheduler grants it fewer than the machine
+                                  has. 1 runs both stages inline, without a
+                                  pool. --processes and --threads are accepted
+                                  as aliases.
   --point OUTPUT                  [Mutually exclusive with --overlay and
                                   --sample] Assign each pixel to the DGGS cell
                                   containing its centre (default). OUTPUT:
@@ -582,7 +584,7 @@ The cell ID column's own field metadata repeats the grid (`dggrs`), the command 
 
 ## Parallelism — `--jobs`
 
-Each raster window is indexed in a separate worker process, `cpu_count - 1` of them by default:
+Each raster window is indexed in a separate worker process. By default there is one fewer than the machine has CPUs; under a job scheduler that grants the run only some of them, one per granted CPU:
 
 ```bash
 raster2dggs h3 input.tif output/ -r 11 --jobs 4
