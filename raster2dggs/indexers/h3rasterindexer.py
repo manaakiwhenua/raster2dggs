@@ -1,3 +1,6 @@
+from collections.abc import Iterator
+from math import ceil
+
 import h3 as h3py
 import h3.api.numpy_int as h3int
 import numpy as np
@@ -6,6 +9,39 @@ import pyarrow as pa
 import shapely
 
 from raster2dggs.indexers.rasterindexer import RasterIndexer
+
+
+def _bbox_polygons(
+    min_lon: float, min_lat: float, max_lon: float, max_lat: float
+) -> Iterator[h3py.LatLngPoly]:
+    """Break wide WGS84 rectangles into H3-safe longitude strips."""
+    span = max_lon - min_lon
+    if span < 0:
+        # transform_bounds can report an antimeridian crossing as east < west.
+        span %= 360
+    else:
+        span = min(span, 360)
+
+    # A single wide polygon can fail near the poles or collapse when the
+    # endpoints are -180 and 180. Narrow strips preserve the rectangle.
+    strip_width = 45
+    if span <= strip_width:
+        yield h3py.LatLngPoly(
+            [
+                (max_lat, min_lon),
+                (max_lat, max_lon),
+                (min_lat, max_lon),
+                (min_lat, min_lon),
+            ]
+        )
+        return
+
+    for i in range(ceil(span / strip_width)):
+        west = (min_lon + i * strip_width + 180) % 360 - 180
+        east = (min_lon + min((i + 1) * strip_width, span) + 180) % 360 - 180
+        yield h3py.LatLngPoly(
+            [(max_lat, west), (max_lat, east), (min_lat, east), (min_lat, west)]
+        )
 
 
 class H3RasterIndexer(RasterIndexer):
@@ -96,15 +132,11 @@ class H3RasterIndexer(RasterIndexer):
         the WGS84 bounding box. H3's geo_to_cells includes a cell if its
         centre is within the polygon.
         """
-        poly = h3py.LatLngPoly(
-            [
-                (max_lat, min_lon),
-                (max_lat, max_lon),
-                (min_lat, max_lon),
-                (min_lat, min_lon),
-            ]
-        )
-        return {int(c) for c in h3int.geo_to_cells(poly, resolution)}
+        return {
+            int(cell)
+            for poly in _bbox_polygons(min_lon, min_lat, max_lon, max_lat)
+            for cell in h3int.geo_to_cells(poly, resolution)
+        }
 
     SUPPORTS_OVERLAP_ENUMERATION: bool = True
 
@@ -120,18 +152,13 @@ class H3RasterIndexer(RasterIndexer):
         Return H3 cells at the given resolution whose polygons intersect the
         WGS84 bounding box: a superset of cells_in_bbox.
         """
-        poly = h3py.LatLngPoly(
-            [
-                (max_lat, min_lon),
-                (max_lat, max_lon),
-                (min_lat, max_lon),
-                (min_lat, min_lon),
-            ]
-        )
         # h3 exposes overlap containment only through its experimental API;
         # a future h3 release may rename it.
-        cells = h3int.h3shape_to_cells_experimental(poly, resolution, "overlap")
-        return {int(c) for c in cells}
+        return {
+            int(cell)
+            for poly in _bbox_polygons(min_lon, min_lat, max_lon, max_lat)
+            for cell in h3int.h3shape_to_cells_experimental(poly, resolution, "overlap")
+        }
 
     @staticmethod
     def cells_to_lonlat_arrays(cells: pd.Series) -> tuple[np.ndarray, np.ndarray]:
