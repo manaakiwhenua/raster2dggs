@@ -12,9 +12,11 @@ Currently this supports the following DGGSs:
 - [rHEALPix](https://datastore.landcareresearch.co.nz/dataset/rhealpix-discrete-global-grid-system)
 - [S2](http://s2geometry.io/)
 - [A5](https://a5geo.org/)
-- Via [DGGAL](https://github.com/IAAA-Lab/dggal): ISEA4R, ISEA9R, ISEA3H, ISEA7H, IVEA4R, IVEA9R, IVEA3H, IVEA7H, RTEA4R, RTEA9R, RTEA7H, HEALPix, rHEALPix
+- Via [DGGAL](https://github.com/IAAA-Lab/dggal): ISEA4R, ISEA9R, ISEA3H, ISEA7H, IVEA4R, IVEA9R, IVEA3H, IVEA7H, RTEA4R, RTEA9R, RTEA3H, RTEA7H, the Z7-indexed ISEA7H_Z7, IVEA7H_Z7 and RTEA7H_Z7, HEALPix, and the [GNOSIS Global Grid](https://www.opengis.net/def/dggrs/OGC/1.0/GNOSISGlobalGrid)
 
 > **A5 cell IDs** follow the [A5 v1 index](https://a5geo.org/docs/upgrade-guide) (pya5 ≥ 1.0). Output written by raster2dggs ≤ 0.18 carries v0 IDs: the cells are the same, but their IDs differ. Re-index the raster, or convert each existing ID with pya5's [`migrate`](https://a5geo.org/docs/api-reference/miscellaneous#migrate) function (`a5_migrate` in DuckDB).
+
+> **rHEALPix cell IDs** are, by default, those of the [OGC-registered rHEALPix DGGRS](https://www.opengis.net/def/dggrs/OGC/1.0/rHEALPix), whose central meridian is 50° E. Output written by raster2dggs ≤ 0.20 used the grid with the central meridian at 0°, which names different cells: pass `--grid 003` to keep indexing to it, or re-index. The DGGAL-backed `rhealpix` command is retired; `rhp` writes the same cells and identifiers. See [rHEALPix grids](#rhealpix-grids---grid).
 
 And these geocode systems:
 
@@ -35,7 +37,10 @@ Contributions (particularly for additional DGGSs), suggestions, bug reports and 
   - [Numeric (binned) histograms](#numeric-binned-histograms---hist-bins---hist-width)
   - [Windowed resampling](#windowed-resampling---sample)
 - [Compaction](#compaction---compact)
+- [rHEALPix grids](#rhealpix-grids---grid)
 - [Integer cell IDs](#integer-cell-ids---cell-id-uint64)
+- [GNOSIS Global Grid](#gnosis-global-grid---gnosis)
+- [Output metadata](#output-metadata)
 - [Parallelism](#parallelism---jobs)
 - [Remote inputs](#remote-inputs)
 - [Profiling a run](#profiling-a-run----profile)
@@ -78,21 +83,25 @@ Options:
 Commands:
   a5          Index raster data into the A5 DGGS
   geohash     Index raster data into the Geohash DGGS
+  gnosis      Index raster data into the GNOSIS Global Grid DGGS
   h3          Index raster data into the H3 DGGS
   healpix     Index raster data into the HEALPix DGGS
   isea3h      Index raster data into the ISEA3H DGGS
   isea4r      Index raster data into the ISEA4R DGGS
   isea7h      Index raster data into the ISEA7H DGGS
+  isea7h_z7   Index raster data into the ISEA7H_Z7 DGGS
   isea9r      Index raster data into the ISEA9R DGGS
   ivea3h      Index raster data into the IVEA3H DGGS
   ivea4r      Index raster data into the IVEA4R DGGS
   ivea7h      Index raster data into the IVEA7H DGGS
+  ivea7h_z7   Index raster data into the IVEA7H_Z7 DGGS
   ivea9r      Index raster data into the IVEA9R DGGS
   maidenhead  Index raster data into the Maidenhead DGGS
-  rhealpix    Index raster data into the rHEALPix DGGS
   rhp         Index raster data into the rHEALPix DGGS
+  rtea3h      Index raster data into the RTEA3H DGGS
   rtea4r      Index raster data into the RTEA4R DGGS
   rtea7h      Index raster data into the RTEA7H DGGS
+  rtea7h_z7   Index raster data into the RTEA7H_Z7 DGGS
   rtea9r      Index raster data into the RTEA9R DGGS
   s2          Index raster data into the S2 DGGS
 ```
@@ -171,10 +180,12 @@ Options:
                                   processes) and parent cells (Stage 2,
                                   threads) are processed at once; memory
                                   scales with it in both stages. The default
-                                  is the number of available cores minus one.
-                                  1 runs both stages inline, without a pool.
-                                  --processes and --threads are accepted as
-                                  aliases.
+                                  is one fewer than the machine's CPUs, or
+                                  every CPU granted to the process when a job
+                                  scheduler grants it fewer than the machine
+                                  has. 1 runs both stages inline, without a
+                                  pool. --processes and --threads are accepted
+                                  as aliases.
   --point OUTPUT                  [Mutually exclusive with --overlay and
                                   --sample] Assign each pixel to the DGGS cell
                                   containing its centre (default). OUTPUT:
@@ -490,19 +501,90 @@ raster2dggs h3 landcover.tif output/ -r 9 --sample -d 0
 
 ![WorldCover land cover indexed to rHEALPix resolution 12, before and after compaction](docs/imgs/compaction-example.png "The same classified raster before and after --compact")
 
+### Hexagonal grids
+
+Hexagons do not nest: a hexagon's children spill over its edges, and on the DGGAL hexagonal grids (7H and 3H) a zone has up to three parents. Like H3, raster2dggs treats these grids as a tree, giving each zone one *primary* parent, and compacts along it: a zone replaces its primary children once all are present with equal values. Three consequences:
+
+- **A compacted hexagon is not the union of the cells it stands for.** It stands for its primary descendants, whose outline is a jagged approximation of it (about 7% out either way on 7H). Expand a compacted cell by primary children, not by geometry.
+- **3H compacts two levels at a time.** A third of 3H zones have seven primary children and the rest have one, but two levels down every zone has a full set, so a 3H zone is replaced by its ancestor two levels up. With an odd gap between `--resolution` and `--parent_res` the coarsest compacted cell is one level finer than the parent resolution, and raster2dggs warns.
+- **Z7 identifiers spell the tree.** The `_z7` commands index to the same zones as their 7H counterparts under Z7 identifiers, one digit per level, so a cell's text ID is its primary parent's plus a digit and a compacted cell is a prefix of every cell it stands for, as with H3. Most Z7 integers are larger than 2⁶³, so read `--cell-id uint64` output as unsigned.
+- **This is not a DGGAL compact zone list.** DGGAL's own `compactZones`, `getSubZones` and `dgg decompact` work by sub-zones (the 13 zones touching a 7H zone), which overlap. Expanding raster2dggs output with them grows each area by a fringe.
+
+The rule is recorded in the [output metadata](#output-metadata) as `compaction.expansion` (`primary-children`) and `compaction.step` (1 on 7H, 2 on 3H). Compacting a dataset partition by partition gives the same result as compacting it whole, and no compacted cell overlaps another.
+
+## rHEALPix grids — `--grid`
+
+rHEALPix is a family of grids, and `rhp` indexes to one of them. The default is the [OGC-registered rHEALPix DGGRS](https://www.opengis.net/def/dggrs/OGC/1.0/rHEALPix): the WGS84 ellipsoid, both polar squares in position 0, nine children per cell, and a central meridian of 50° E. `--grid` selects another, either by the URI of a registered DGGRS or by a parameter spec `<north square><south square><N_side>[@<central meridian>]`:
+
+```bash
+# The default, spelled out two ways
+raster2dggs rhp input.tif output/ -r 9 --grid https://www.opengis.net/def/dggrs/OGC/1.0/rHEALPix
+raster2dggs rhp input.tif output/ -r 9 --grid 003@50
+
+# Central meridian at 0 (the grid raster2dggs ≤ 0.20 indexed to)
+raster2dggs rhp input.tif output/ -r 9 --grid 003
+
+# Four children per cell (N_side 2), polar squares in positions 1 and 2
+raster2dggs rhp input.tif output/ -r 14 --grid 122
+```
+
+`N_side` is 2 or 3. An N_side 3 grid has resolutions 0–15 and an N_side 2 grid 0–24; a resolution beyond the chosen grid's range is rejected. The default parent resolution is the one whose cells hold about 64,000 target cells: five levels up on an N_side 3 grid, eight on an N_side 2 grid.
+
+Grids name different cells with the same identifiers, so output is only meaningful together with the grid it was indexed to, and two datasets join on cell ID only if they share a grid. The grid is recorded in the [output metadata](#output-metadata). [vector2dggs](https://github.com/manaakiwhenua/vector2dggs) takes the same `--grid` values.
+
 ## Integer cell IDs — `--cell-id uint64`
 
-DGGS with a native integer cell form (H3, S2, A5, and the DGGAL grids) can write cell and parent-cell columns as unsigned 64-bit integers instead of text:
+DGGS with an integer cell form (H3, S2, A5, rHEALPix, and the DGGAL grids) can write cell and parent-cell columns as unsigned 64-bit integers instead of text:
 
 ```bash
 raster2dggs h3 input.tif output/ -r 9 --cell-id uint64
 ```
 
-Useful where downstream tools take integer cell IDs directly — e.g. DuckDB's `h3` extension accepts them without a conversion step. String-only DGGS (rHEALPix, Geohash, Maidenhead) reject `--cell-id uint64`.
+Useful where downstream tools take integer cell IDs directly — e.g. DuckDB's `h3` extension accepts them without a conversion step. String-only DGGS (Geohash, Maidenhead) reject `--cell-id uint64`.
+
+For most of these the integer is the same identifier the text form spells. Two are worth knowing:
+
+- **rHEALPix**: the integer is `level << 59 | row << 30 | column`, the OGC integer identifier on the default grid.
+- **HEALPix**: the text form is DGGAL's hierarchical identifier (such as `GB-EFC`) and the integer form is NUNIQ (`4 * 4^level + nested index`), the scheme that `healpy` and MOC files read.
+
+## GNOSIS Global Grid — `gnosis`
+
+The [GNOSIS Global Grid](https://www.opengis.net/def/dggrs/OGC/1.0/GNOSISGlobalGrid) is the reference grid of OGC API - DGGS: nested rectangles aligned with longitude and latitude. Three things set it apart from the other grids here:
+
+- **It is not equal-area.** Zones of one level differ in area with latitude: at level 6, from about 0.8 to 1.5 times the area of a zone on the equator, rising and falling as the zones widen in steps. Anything that depends on cell area, such as `--hist-normalize cell-area` or the auto-resolution modes, uses the area of the zone at that location.
+- **A zone touching a pole has three children**, where every other zone has four. `--compact` merges three there.
+- **Zones widen towards the poles**, in steps, so that they stay roughly square on the ground: the zone at a pole spans 90° of longitude at every level.
+
+A zone's north and south edges follow parallels, which are curves in any projection other than longitude/latitude. With `--geo polygon` a zone wider than about 1.4° therefore carries extra vertices along those edges, so that it keeps its shape when reprojected and shares its vertices with the narrower zones beside it.
+
+## Output metadata
+
+Every output file carries a `dggrs` key in its Parquet schema metadata (JSON) saying what its cell IDs mean, since an identifier is only meaningful with its grid:
+
+```python
+>>> import json, pyarrow.parquet as pq
+>>> meta = json.loads(pq.read_schema("output/rhp_04=R7677/part.0.parquet").metadata[b"dggrs"])
+>>> meta["codespace"]
+'https://www.opengis.net/def/dggrs/OGC/1.0/rHEALPix'
+```
+
+| Key | Meaning |
+| --- | --- |
+| `dggs` | The command that wrote the output (`h3`, `rhp`, `isea9r`, …). |
+| `cell_column`, `parent_column` | The cell ID column and the partitioning column. |
+| `resolution`, `parent_resolution` | Their resolutions. |
+| `transfer` | How values reached the cells: `strategy` (`point`, `overlay` or `sample`), its `method`, and for `--point value` the `aggregation` functions in column order. |
+| `compact`, `compaction` | Whether the output is compacted and, if so, how a compacted cell expands: `expansion` is `children` where a cell stands for every child at each finer level, and `primary-children` on the hexagonal DGGAL grids (see [Hexagonal grids](#hexagonal-grids)); `step` is the number of levels one compaction step merges, 2 on the 3H grids and 1 everywhere else. |
+| `cell_id` | `string` or `uint64`. HEALPix adds `identifiers`, naming what each form is. |
+| `codespace` | The URI of the grid's DGGRS definition, where it is registered with OGC; `null` otherwise. |
+| `grid` | The grid's name, for a backend with several: the `--grid` value for rHEALPix, the DGGAL class otherwise. rHEALPix also writes the full DGGRS `definition`, which is what describes a custom grid. |
+| `libraries`, `raster2dggs` | The versions of the indexing library and of raster2dggs that wrote the output. |
+
+The cell ID column's own field metadata repeats the grid (`dggrs`), the command (`dggs`) and the `resolution`. [vector2dggs](https://github.com/manaakiwhenua/vector2dggs) writes the same key with the same names for everything the two tools share, so one reader serves both. Histogram output keeps its own `raster2dggs:histogram` key beside it.
 
 ## Parallelism — `--jobs`
 
-Each raster window is indexed in a separate worker process, `cpu_count - 1` of them by default:
+Each raster window is indexed in a separate worker process. By default there is one fewer than the machine has CPUs; under a job scheduler that grants the run only some of them, one per granted CPU:
 
 ```bash
 raster2dggs h3 input.tif output/ -r 11 --jobs 4

@@ -1,3 +1,4 @@
+import re
 import tempfile
 import textwrap
 from dataclasses import dataclass
@@ -7,6 +8,7 @@ import click_log
 
 import raster2dggs.common as common
 import raster2dggs.constants as const
+import raster2dggs.indexerfactory as idxfactory
 from raster2dggs import __version__
 from raster2dggs.profiling import PROFILER
 
@@ -128,14 +130,39 @@ class DGGS_Spec:
     default_parent_offset: int  # Chosen so as to be closest to containing 64K sub-zones
     help: str | None = None
     short_help: str | None = None
-    #: Whether the DGGS has a native integer cell form (--cell-id uint64).
-    #: Must agree with the indexer's CELL_ARROW_TYPE; a test asserts this.
+    #: Whether the DGGS has an integer cell form (--cell-id uint64).
+    #: Must agree with the indexer's has_uint64; a test asserts this.
     int_cells: bool = False
+    #: The grid indexed to by default, for a backend with several (--grid).
+    #: Must agree with the indexer's GRID_DEFAULT; a test asserts this.
+    grid_default: str | None = None
+    #: Appended to the -r and -pr help, for what --grid changes about them.
+    res_note: str = ""
+    parent_res_note: str = ""
 
+
+# 3H compacts two levels at a time, so an odd gap stops one level short
+_THREE_H_PARENT_NOTE = (
+    ". --compact merges two levels at a time, so with an odd gap to "
+    "--resolution the coarsest compacted cell is one level finer than this"
+)
 
 SPECS: list[DGGS_Spec] = [
     DGGS_Spec("h3", "H3", const.MIN_H3, const.MAX_H3, 6, int_cells=True),
-    DGGS_Spec("rhp", "rHEALPix", const.MIN_RHP, const.MAX_RHP, 5),
+    DGGS_Spec(
+        "rhp",
+        "rHEALPix",
+        const.MIN_RHP,
+        const.MAX_RHP,
+        5,
+        int_cells=True,
+        grid_default=const.RHP_DEFAULT_GRID,
+        res_note=(
+            " The range is that of the N_side 2 grids; the default grid and "
+            "every other N_side 3 grid stops at 15."
+        ),
+        parent_res_note=" (resolution - 8 on an N_side 2 grid)",
+    ),
     DGGS_Spec("geohash", "Geohash", const.MIN_GEOHASH, const.MAX_GEOHASH, 4),
     DGGS_Spec(
         "maidenhead",
@@ -153,12 +180,25 @@ SPECS: list[DGGS_Spec] = [
         "isea9r", "ISEA9R", const.MIN_ISEA9R, const.MAX_ISEA9R, 5, int_cells=True
     ),
     DGGS_Spec(
-        "isea3h", "ISEA3H", const.MIN_ISEA3H, const.MAX_ISEA3H, 10, int_cells=True
+        "isea3h",
+        "ISEA3H",
+        const.MIN_ISEA3H,
+        const.MAX_ISEA3H,
+        10,
+        int_cells=True,
+        parent_res_note=_THREE_H_PARENT_NOTE,
     ),
     DGGS_Spec(
         "isea7h", "ISEA7H", const.MIN_ISEA7H, const.MAX_ISEA7H, 6, int_cells=True
     ),
-    # DGGS_Spec("isea7h_z7", "ISEA7H_Z7", const.MIN_ISEA7H_Z7, const.MAX_ISEA7H_Z7, 6),
+    DGGS_Spec(
+        "isea7h_z7",
+        "ISEA7H_Z7",
+        const.MIN_ISEA7H_Z7,
+        const.MAX_ISEA7H_Z7,
+        6,
+        int_cells=True,
+    ),
     DGGS_Spec(
         "ivea4r", "IVEA4R", const.MIN_IVEA4R, const.MAX_IVEA4R, 8, int_cells=True
     ),
@@ -166,12 +206,25 @@ SPECS: list[DGGS_Spec] = [
         "ivea9r", "IVEA9R", const.MIN_IVEA9R, const.MAX_IVEA9R, 5, int_cells=True
     ),
     DGGS_Spec(
-        "ivea3h", "IVEA3H", const.MIN_IVEA3H, const.MAX_IVEA3H, 10, int_cells=True
+        "ivea3h",
+        "IVEA3H",
+        const.MIN_IVEA3H,
+        const.MAX_IVEA3H,
+        10,
+        int_cells=True,
+        parent_res_note=_THREE_H_PARENT_NOTE,
     ),
     DGGS_Spec(
         "ivea7h", "IVEA7H", const.MIN_IVEA7H, const.MAX_IVEA7H, 6, int_cells=True
     ),
-    # DGGS_Spec("ivea7h_z7", "IVEA7H_Z7", const.MIN_IVEA7H_Z7, const.MAX_IVEA7H_Z7, 6),
+    DGGS_Spec(
+        "ivea7h_z7",
+        "IVEA7H_Z7",
+        const.MIN_IVEA7H_Z7,
+        const.MAX_IVEA7H_Z7,
+        6,
+        int_cells=True,
+    ),
     DGGS_Spec(
         "rtea4r", "RTEA4R", const.MIN_RTEA4R, const.MAX_RTEA4R, 8, int_cells=True
     ),
@@ -179,20 +232,36 @@ SPECS: list[DGGS_Spec] = [
         "rtea9r", "RTEA9R", const.MIN_RTEA9R, const.MAX_RTEA9R, 5, int_cells=True
     ),
     DGGS_Spec(
+        "rtea3h",
+        "RTEA3H",
+        const.MIN_RTEA3H,
+        const.MAX_RTEA3H,
+        10,
+        int_cells=True,
+        parent_res_note=_THREE_H_PARENT_NOTE,
+    ),
+    DGGS_Spec(
         "rtea7h", "RTEA7H", const.MIN_RTEA7H, const.MAX_RTEA7H, 6, int_cells=True
     ),
-    # DGGS_Spec("rtea7h_z7", "RTEA7H_Z7", const.MIN_RTEA7H_Z7, const.MAX_RTEA7H_Z7, 6),
+    DGGS_Spec(
+        "rtea7h_z7",
+        "RTEA7H_Z7",
+        const.MIN_RTEA7H_Z7,
+        const.MAX_RTEA7H_Z7,
+        6,
+        int_cells=True,
+    ),
     DGGS_Spec(
         "healpix", "HEALPix", const.MIN_HEALPIX, const.MAX_HEALPIX, 5, int_cells=True
     ),
     DGGS_Spec(
-        "rhealpix",
-        "rHEALPix",
-        const.MIN_RHEALPIX,
-        const.MAX_RHEALPIX,
-        5,
+        "gnosis",
+        "GNOSIS Global Grid",
+        const.MIN_GNOSIS,
+        const.MAX_GNOSIS,
+        8,
         int_cells=True,
-    ),  # Prefer rhp
+    ),
 ]
 # NB use 5 for IS/VEA9R, and 10 for IS/VEA3H, and 8 for GNOSIS --- corresponds to ~64K sub-zones
 
@@ -233,6 +302,7 @@ def run_index(
     hist_normalize: str = "none",
     cell_id: str = "string",
     profile: bool = False,
+    grid: str | None = None,
 ):
     tempfile.tempdir = tempdir if tempdir is not None else tempfile.tempdir
 
@@ -259,6 +329,7 @@ def run_index(
         hist_normalize,
         cell_id,
         use_mask=use_mask,
+        grid=grid,
     )
 
     PROFILER.reset(enabled=profile)
@@ -282,9 +353,42 @@ def run_index(
             click.echo(PROFILER.report(), err=True)
 
 
+def _validate_grid(ctx, param, value: str) -> str:
+    if value.startswith(("http://", "https://")) or re.match(
+        const.RHP_GRID_SPEC, value
+    ):
+        return value
+    raise click.BadParameter(
+        f"'{value}' is neither a DGGRS URI nor a "
+        "<north><south><N_side>[@<lon_0>] spec (N_side 2 or 3) such as 113 "
+        "or 123@50"
+    )
+
+
 def make_command(spec: DGGS_Spec):
     help_text = textwrap.dedent(spec.help or HELP_TEMPLATE).format(pretty=spec.pretty)
     short_help = spec.short_help or f"Index raster data into the {spec.pretty} DGGS"
+
+    # Only backends with several grids get the option
+    grid_option = (
+        click.option(
+            "--grid",
+            required=False,
+            default=spec.grid_default,
+            type=str,
+            callback=_validate_grid,
+            metavar="URI|SPEC",
+            help=(
+                f"{spec.pretty} grid to index to: a registered DGGRS URI (the "
+                "default is the OGC-registered grid), or <north square><south "
+                "square><N_side>[@<central meridian>], e.g. 003 for the central "
+                "meridian at 0, 113, or 123@50 (N_side 2 or 3). Grids name "
+                "different cells, so output is only meaningful with its grid."
+            ),
+        )
+        if spec.grid_default
+        else (lambda command: command)
+    )
 
     @click.command(
         name=spec.name,
@@ -306,7 +410,7 @@ def make_command(spec: DGGS_Spec):
             f"Accepts an integer in [{spec.min_res}, {spec.max_res}] or an auto-detection "
             f"mode: 'smaller-than-pixel' (first resolution finer than a pixel), "
             f"'larger-than-pixel' (last resolution coarser than a pixel), or "
-            f"'min-diff' (resolution closest to pixel size)."
+            f"'min-diff' (resolution closest to pixel size).{spec.res_note}"
         ),
     )
     @click.option(
@@ -314,7 +418,7 @@ def make_command(spec: DGGS_Spec):
         "--parent_res",
         required=False,
         type=click.IntRange(spec.min_res, spec.max_res),
-        help=f"{spec.pretty} parent resolution to index and aggregate to. Defaults to max({spec.min_res}, resolution - {spec.default_parent_offset})",
+        help=f"{spec.pretty} parent resolution to index and aggregate to. Defaults to max({spec.min_res}, resolution - {spec.default_parent_offset}){spec.parent_res_note}",
     )
     @click.option(
         "-b",
@@ -382,8 +486,10 @@ def make_command(spec: DGGS_Spec):
         help=(
             "How many raster windows (Stage 1, worker processes) and parent "
             "cells (Stage 2, threads) are processed at once; memory scales "
-            "with it in both stages. The default is the number of available "
-            "cores minus one. 1 runs both stages inline, without a pool. "
+            "with it in both stages. The default is one fewer than the "
+            "machine's CPUs, or every CPU granted to the process when a job "
+            "scheduler grants it fewer than the machine has. 1 runs both "
+            "stages inline, without a pool. "
             "--processes and --threads are accepted as aliases."
         ),
     )
@@ -576,6 +682,7 @@ def make_command(spec: DGGS_Spec):
             "count, bands, block shape) to interpret them."
         ),
     )
+    @grid_option
     @click.version_option(version=__version__)
     def cmd(
         raster_input,
@@ -605,7 +712,29 @@ def make_command(spec: DGGS_Spec):
         hist_normalize,
         cell_id,
         profile,
+        grid=None,
     ):
+        # -r's range and the default parent offset are the backend's; a chosen
+        # grid may stop sooner or refine by a different ratio. Both are settled
+        # here, before any output is created.
+        parent_offset = spec.default_parent_offset
+        if spec.grid_default:
+            try:
+                indexer = idxfactory.indexer_instance(spec.name, grid)
+            except ValueError as e:
+                raise click.BadParameter(str(e), param_hint="--grid") from e
+            grid_max_res = indexer.max_resolution
+            if (
+                isinstance(resolution, int)
+                and grid_max_res is not None
+                and resolution > grid_max_res
+            ):
+                raise click.BadParameter(
+                    f"{resolution} is beyond the finest resolution of grid "
+                    f"'{grid}', which is {grid_max_res}",
+                    param_hint="-r/--resolution",
+                )
+            parent_offset = indexer.default_parent_offset or parent_offset
         if isinstance(resolution, str):
             raster_path = common.resolve_input_path(raster_input)
             resolution = common.resolve_resolution_mode(
@@ -614,11 +743,12 @@ def make_command(spec: DGGS_Spec):
                 raster_path,
                 spec.min_res,
                 spec.max_res,
+                grid=grid,
             )
         parent_res: int = (
             int(parent_res)
             if parent_res is not None
-            else (max(spec.min_res, int(resolution) - spec.default_parent_offset))
+            else (max(spec.min_res, int(resolution) - parent_offset))
         )
         ctx = click.get_current_context()
         agg_from_cli = (
@@ -689,6 +819,7 @@ def make_command(spec: DGGS_Spec):
             hist_normalize,
             cell_id,
             profile,
+            grid,
         )
 
     return cmd

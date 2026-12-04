@@ -16,18 +16,20 @@ class H3RasterIndexer(RasterIndexer):
     only at the output boundary via cells_to_string.
     """
 
+    LIBRARIES = ("h3",)
+
     CELL_ARROW_TYPE: pa.DataType = pa.uint64()
 
     def cells_to_string(self, cells) -> list:
         return [h3py.int_to_str(int(c)) for c in cells]
 
-    def _index_window(self, wide, resolution: int, parent_res: int):
+    def _index_points(self, x, y, resolution: int, parent_res: int):
         # Many pixels fall in the same cell, so parents are resolved once per
         # distinct cell.
         cell_ints = np.array(
             [
                 h3int.latlng_to_cell(lat, lon, resolution)
-                for lat, lon in zip(wide["y"], wide["x"], strict=True)
+                for lat, lon in zip(y.tolist(), x.tolist(), strict=True)
             ],
             dtype=np.uint64,
         )
@@ -37,10 +39,7 @@ class H3RasterIndexer(RasterIndexer):
             dtype=np.uint64,
             count=len(uniq),
         )
-        wide = wide.drop(columns=["x", "y"])
-        wide[self.index_col(resolution)] = uniq[inverse]
-        wide[self.partition_col(parent_res)] = uniq_parent[inverse]
-        return wide.reset_index(drop=True)
+        return uniq[inverse], uniq_parent[inverse]
 
     @staticmethod
     def cell_to_children_size(cell, desired_resolution: int) -> int:

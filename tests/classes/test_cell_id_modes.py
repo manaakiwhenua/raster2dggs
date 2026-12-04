@@ -22,15 +22,24 @@ _RES = 9
 
 @pytest.mark.parametrize("spec", SPECS, ids=lambda s: s.name)
 def test_spec_int_cells_agrees_with_indexer(spec):
-    """DGGS_Spec.int_cells drives the CLI choice; CELL_ARROW_TYPE drives the
-    pipeline. They describe the same capability and must not drift."""
+    """DGGS_Spec.int_cells drives the CLI choice; the indexer's has_uint64
+    drives the pipeline. They describe the same capability and must not drift."""
     indexer = indexer_instance(spec.name)
-    assert spec.int_cells == (indexer.CELL_ARROW_TYPE == pa.uint64())
+    assert spec.int_cells == indexer.has_uint64
+
+
+@pytest.mark.parametrize("spec", SPECS, ids=lambda s: s.name)
+def test_spec_grid_default_agrees_with_indexer(spec):
+    """DGGS_Spec.grid_default adds --grid to the command; the indexer's
+    GRID_DEFAULT says whether it takes one."""
+    indexer = indexer_instance(spec.name)
+    assert spec.grid_default == indexer.GRID_DEFAULT
 
 
 class TestCellIdInt:
     @pytest.fixture(scope="class")
-    def raster(self, tmp_path_factory):
+    @classmethod
+    def raster(cls, tmp_path_factory):
         path = tmp_path_factory.mktemp("cellid") / "uniform.tif"
         make_raster(str(path), _BOUNDS, _SIZE, pixel_value=42.0)
         return str(path)

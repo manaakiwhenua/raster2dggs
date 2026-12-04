@@ -12,18 +12,14 @@ class MaidenheadRasterIndexer(RasterIndexer):
     Provides integration for Maidenhead Locator System geocodes.
     """
 
-    def _index_window(self, wide, resolution: int, parent_res: int):
+    LIBRARIES = ("maidenhead",)
+
+    def _index_points(self, x, y, resolution: int, parent_res: int):
         maidenhead = [
             mh.to_maiden(lat, lon, resolution)
-            for lat, lon in zip(wide["y"], wide["x"], strict=True)
+            for lat, lon in zip(y.tolist(), x.tolist(), strict=True)
         ]
-        maidenhead_parent = [self.cell_to_parent(m, parent_res) for m in maidenhead]
-        wide = wide.drop(columns=["x", "y"])
-        wide[self.index_col(resolution)] = pd.Series(maidenhead, index=wide.index)
-        wide[self.partition_col(parent_res)] = pd.Series(
-            maidenhead_parent, index=wide.index
-        )
-        return wide
+        return maidenhead, [self.cell_to_parent(m, parent_res) for m in maidenhead]
 
     @staticmethod
     def cell_to_children_size(cell, desired_level: int) -> int:

@@ -28,10 +28,12 @@ import pytest
 try:
     import rhealpixdggs.rhp_wrappers as rhpw
 
-    from raster2dggs.indexers.rhprasterindexer import RHPRasterIndexer
+    from raster2dggs.indexers.rhprasterindexer import RHPRasterIndexer, resolve_grid
 except ImportError:
     pytest.skip("rhp extra not installed", allow_module_level=True)
 
+# The indexer's default grid
+_GRID = resolve_grid(None)
 _RESOLUTION = 6
 _GRID_STEP = 0.05  # degrees
 _PAD = _GRID_STEP * 5  # sample a bit beyond the bbox so boundary cells aren't missed
@@ -50,19 +52,22 @@ _BBOXES = [
 
 
 def _expected_cells(min_lon, min_lat, max_lon, max_lat, resolution, step=_GRID_STEP):
-    """Every cell whose own centroid lies in the bbox, found via dense sampling."""
+    """Every cell whose own centroid lies strictly inside the bbox, found via
+    dense sampling. A centroid exactly on the bbox edge is a tie that either
+    answer is right for, and the default grid puts whole columns of centroids
+    on round meridians such as 175 E."""
     lons = np.arange(min_lon - _PAD, max_lon + _PAD, step)
     lats = np.arange(min_lat - _PAD, max_lat + _PAD, step)
     candidates = set()
     for lon in lons:
         for lat in lats:
-            c = rhpw.geo_to_rhp(lat, lon, resolution, plane=False)
+            c = rhpw.geo_to_rhp(lat, lon, resolution, plane=False, dggs=_GRID)
             if c is not None:
                 candidates.add(c)
     expected = set()
     for c in candidates:
-        clon, clat = rhpw.rhp_to_geo(c, plane=False)
-        if min_lat <= clat <= max_lat and min_lon <= clon <= max_lon:
+        clon, clat = rhpw.rhp_to_geo(c, plane=False, dggs=_GRID)
+        if min_lat < clat < max_lat and min_lon < clon < max_lon:
             expected.add(c)
     return expected
 

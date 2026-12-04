@@ -1,9 +1,16 @@
-import multiprocessing
+import os
 import tempfile
 from enum import StrEnum
 
 MIN_H3, MAX_H3 = (0, 15)
-MIN_RHP, MAX_RHP = (0, 15)
+# N_side 2's maximum; N_side 3 stops at 15, enforced per grid by the indexer
+MIN_RHP, MAX_RHP = (0, 24)
+# rhp indexes to a registered DGGRS by URI (default: OGC rHEALPix), or to a
+# WGS84 grid from a parameter spec matching RHP_GRID_SPEC: north square, south
+# square, N_side (2 or 3, the two with index strings), optional central
+# meridian, e.g. 003, 113, 123@50. The OGC grid is 003@50.
+RHP_DEFAULT_GRID = "https://www.opengis.net/def/dggrs/OGC/1.0/rHEALPix"
+RHP_GRID_SPEC = r"^(?P<north>[0-3])(?P<south>[0-3])(?P<n_side>[23])(?:@(?P<lon_0>-?[0-9]+(?:\.[0-9]+)?))?$"
 MIN_GEOHASH, MAX_GEOHASH = (1, 12)
 MIN_MAIDENHEAD, MAX_MAIDENHEAD = (1, 6)
 MIN_S2, MAX_S2 = (0, 30)
@@ -72,16 +79,35 @@ MIN_HEALPIX, MAX_HEALPIX = (
     0,
     26,
 )
-MIN_RHEALPIX, MAX_RHEALPIX = (
+MIN_GNOSIS, MAX_GNOSIS = (
     0,
-    16,
+    28,
 )
 
 DEFAULT_NAME: str = "value"
 
+
+def available_cpus() -> int:
+    """The CPUs this process may run on, which is what a job scheduler or
+    ``taskset`` grants and can be far fewer than the machine has."""
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:  # not Linux
+        return os.cpu_count() or 1
+
+
+def default_jobs() -> int:
+    """Every CPU of a grant smaller than the machine, which is this process's
+    to use in full; otherwise all but one, leaving the machine a core."""
+    granted = available_cpus()
+    if granted < (os.cpu_count() or 1):
+        return granted
+    return max(1, granted - 1)
+
+
 DEFAULTS = {
     "compression": "snappy",
-    "jobs": (multiprocessing.cpu_count() - 1),
+    "jobs": default_jobs(),
     "aggfunc": "mean",
     "decimals": 1,
     "geo": "none",
@@ -115,7 +141,7 @@ def zero_padding(dggs: str) -> int:
         "rtea7h": MAX_RTEA7H,
         "rtea7h_z7": MAX_RTEA7H_Z7,
         "healpix": MAX_HEALPIX,
-        "rhealpix": MAX_RHEALPIX,
+        "gnosis": MAX_GNOSIS,
     }
     max_res = max_res_lookup.get(dggs)
     if max_res is None:

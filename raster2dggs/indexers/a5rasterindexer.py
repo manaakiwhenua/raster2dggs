@@ -40,6 +40,8 @@ class A5RasterIndexer(RasterIndexer):
     the output boundary via cells_to_string.
     """
 
+    LIBRARIES = ("pya5",)
+
     CELL_ARROW_TYPE: pa.DataType = pa.uint64()
 
     @_locked
@@ -47,22 +49,22 @@ class A5RasterIndexer(RasterIndexer):
         return [a5py.u64_to_hex(int(c)) for c in cells]
 
     @_locked
-    def _index_window(self, wide, resolution: int, parent_res: int):
+    def _index_points(self, x, y, resolution: int, parent_res: int):
         # pya5 has no batch lonlat_to_cell API, so this is a per-point loop
         # (~200us/point).
         cells = [
             a5py.lonlat_to_cell((lon, lat), resolution)
-            for lon, lat in zip(wide["x"], wide["y"], strict=True)
+            for lon, lat in zip(x.tolist(), y.tolist(), strict=True)
         ]
         n = len(cells)
-        wide = wide.drop(columns=["x", "y"])
-        wide[self.index_col(resolution)] = np.fromiter(cells, dtype=np.uint64, count=n)
-        wide[self.partition_col(parent_res)] = np.fromiter(
-            (a5py.cell_to_parent(cell, parent_res) for cell in cells),
-            dtype=np.uint64,
-            count=n,
+        return (
+            np.fromiter(cells, dtype=np.uint64, count=n),
+            np.fromiter(
+                (a5py.cell_to_parent(cell, parent_res) for cell in cells),
+                dtype=np.uint64,
+                count=n,
+            ),
         )
-        return wide
 
     @staticmethod
     @_locked

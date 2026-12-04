@@ -35,6 +35,7 @@ from rasterio.warp import transform_bounds
 from shapely.geometry import Polygon, shape
 
 import raster2dggs.constants as const
+from raster2dggs.frames import with_columns
 from raster2dggs.histogram import HistogramSpec, build_histogram, histogram_struct_type
 from raster2dggs.interfaces import IRasterIndexer
 from raster2dggs.profiling import PROFILER
@@ -521,8 +522,8 @@ class _OverlayIndexer:
         )
 
         def _restore_cell_id(df: pd.DataFrame) -> pd.DataFrame:
-            df["_cell_id"] = self.indexer.cell_array([cells[i] for i in df["_fid"]])
-            return df.drop(columns=["_fid"])
+            cell_ids = self.indexer.cell_array([cells[i] for i in df["_fid"]])
+            return with_columns(df.drop(columns=["_fid"]), {"_cell_id": cell_ids})
 
         # exactextract does not reliably reproject features to the raster CRS itself;
         # reproject explicitly so intersections are computed in the correct coordinate space.
@@ -639,9 +640,16 @@ class _OverlayIndexer:
                         result_df[unique_col] = result_df[unique_col].where(
                             vf >= self.min_valid_coverage, other=None
                         )
-            result_df = result_df.reset_index()
+            result_df = with_columns(
+                result_df.reset_index(drop=True),
+                {"_cell_id": result_df.index.to_numpy()},
+                first=True,
+            )
 
         band_cols = list(self.selected_labels)
+        # The struct, list and histogram columns built per band below, joined
+        # on together once every band is done.
+        built = {}
 
         if is_frac:
             # Merge parallel frac/unique arrays into sorted struct pairs, scaling
@@ -655,13 +663,13 @@ class _OverlayIndexer:
                 vf_values = (
                     valid_frac_by_band[idx].reindex(result_df["_cell_id"]).values
                 )
-                result_df[label] = [
+                built[label] = [
                     _frac_pairs(f, u, scale=s, decimals=self.decimals)
                     for f, u, s in zip(
                         result_df[fc], result_df[uc], vf_values, strict=True
                     )
                 ]
-            result_df = result_df[["_cell_id"] + band_cols]
+            result_df = with_columns(result_df[["_cell_id"]], built)
 
             nd_mask = (
                 result_df[band_cols]
@@ -689,7 +697,7 @@ class _OverlayIndexer:
                 vc = "values" if self._src_band_count == 1 else f"band_{idx}_values"
                 raw = result_df[vc]
                 if self.out == const.OutputSchema.LIST:
-                    result_df[label] = [
+                    built[label] = [
                         (
                             (
                                 sorted(round(v, self.decimals) for v in arr.tolist())
@@ -725,7 +733,7 @@ class _OverlayIndexer:
                         ]
                     else:
                         weight_arrs = [None] * len(raw)
-                    result_df[label] = [
+                    built[label] = [
                         build_histogram(
                             arr,
                             weights=wgt,
@@ -741,7 +749,7 @@ class _OverlayIndexer:
                             raw, weight_arrs, result_df["_cell_id"], strict=True
                         )
                     ]
-            result_df = result_df[["_cell_id"] + band_cols]
+            result_df = with_columns(result_df[["_cell_id"]], built)
 
             nd_mask = (
                 result_df[band_cols]
@@ -778,12 +786,14 @@ class _OverlayIndexer:
         index_col = self.indexer.index_col(self.resolution)
         partition_col = self.indexer.partition_col(self.parent_res)
         result_cells = result_df["_cell_id"].tolist()
-        result_df[index_col] = self.indexer.cell_array(result_cells)
         with PROFILER.phase("stage1.parent_cells"):
-            result_df[partition_col] = self.indexer.cell_array(
+            parents = self.indexer.cell_array(
                 self.indexer.single_parent_cells(result_cells, self.parent_res)
             )
-        result_df = result_df.drop(columns=["_cell_id"])
+        result_df = with_columns(
+            result_df.drop(columns=["_cell_id"]),
+            {index_col: self.indexer.cell_array(result_cells), partition_col: parents},
+        )
 
         if is_frac:
             table = _build_frac_table(result_df, band_cols)

@@ -97,15 +97,20 @@ INDEXER_LOOKUP: dict[str, tuple[str, str, str]] = {
         "HEALPixRasterIndexer",
         "dggal",
     ),
-    "rhealpix": (
+    "gnosis": (
         "raster2dggs.indexers.dggalrasterindexer",
-        "RHEALPixRasterIndexer",
+        "GNOSISGlobalGridRasterIndexer",
         "dggal",
     ),
 }
 
 
-def indexer_instance(dggs: str) -> IRasterIndexer:
+def indexer_instance(dggs: str, grid: str | None = None) -> IRasterIndexer:
+    """
+    The indexer for a DGGS. grid selects among a backend's grids (--grid);
+    ValueError for a grid the backend does not know, or for any grid given to
+    a backend that has only one.
+    """
     try:
         module_name, class_name, extra = INDEXER_LOOKUP[dggs]
     except KeyError as e:
@@ -122,4 +127,8 @@ def indexer_instance(dggs: str) -> IRasterIndexer:
             f"(or 'raster2dggs[all]')."
         ) from e
     indexer: type[IRasterIndexer] = getattr(module, class_name)
+    if indexer.GRID_DEFAULT is not None:
+        return indexer(dggs, grid=grid)
+    if grid is not None:
+        raise ValueError(f"The {dggs!r} DGGS has a single grid: --grid does not apply")
     return indexer(dggs)

@@ -12,17 +12,14 @@ class GeohashRasterIndexer(RasterIndexer):
     Provides integration for the Geohash geocode system.
     """
 
-    def _index_window(self, wide, resolution: int, parent_res: int):
+    LIBRARIES = ("python-geohash",)
+
+    def _index_points(self, x, y, resolution: int, parent_res: int):
         geohash = [
             gh.encode(lat, lon, precision=resolution)
-            for lat, lon in zip(wide["y"], wide["x"], strict=True)
+            for lat, lon in zip(y.tolist(), x.tolist(), strict=True)
         ]
-        wide = wide.drop(columns=["x", "y"])
-        wide[self.index_col(resolution)] = pd.Series(geohash, index=wide.index)
-        wide[self.partition_col(parent_res)] = pd.Series(
-            [g[:parent_res] for g in geohash], index=wide.index
-        )
-        return wide
+        return geohash, [g[:parent_res] for g in geohash]
 
     @staticmethod
     def cell_to_children_size(cell, desired_level: int) -> int:

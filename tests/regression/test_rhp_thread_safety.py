@@ -1,7 +1,7 @@
 """
 Lock discipline for the rHEALPix indexer.
 
-rhealpixdggs's WGS84_003 singleton lazily populates RHEALPixDGGS._projection_cache
+A rhealpixdggs grid object lazily populates RHEALPixDGGS._projection_cache
 via an unlocked check-then-write, so it is not safe under concurrent access.
 raster2dggs calls into it from multiple threads (per-window in Stage 1,
 per-partition in Stage 2's dask map_partitions). As with the a5 indexer
@@ -15,6 +15,7 @@ are not tested here.
 
 import threading
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -68,10 +69,11 @@ def assert_locked_during(monkeypatch):
     assert checked, "patched rhealpixdggs attribute was never actually called"
 
 
-def test_index_window_holds_lock(indexer, assert_locked_during):
-    assert_locked_during(rhpmod.WGS84_003, "cells_from_points")
-    wide = pd.DataFrame({"x": [170.5, 170.6], "y": [-40.5, -40.6]})
-    indexer._index_window(wide, resolution=6, parent_res=2)
+def test_index_points_holds_lock(indexer, assert_locked_during):
+    assert_locked_during(rhpmod.WGS84_003_OGC, "cells_from_points")
+    indexer._index_points(
+        np.array([170.5, 170.6]), np.array([-40.5, -40.6]), resolution=6, parent_res=2
+    )
 
 
 def test_cells_in_bbox_holds_lock(indexer, assert_locked_during):
@@ -80,7 +82,7 @@ def test_cells_in_bbox_holds_lock(indexer, assert_locked_during):
 
 
 def test_cells_to_lonlat_arrays_holds_lock(indexer, assert_locked_during):
-    assert_locked_during(rhpmod.WGS84_003, "centroids")
+    assert_locked_during(rhpmod.WGS84_003_OGC, "centroids")
     indexer.cells_to_lonlat_arrays(pd.Series(["Q333"]))
 
 
@@ -95,12 +97,12 @@ def test_cell_to_polygon_holds_lock(indexer, assert_locked_during):
 
 
 def test_cells_to_points_holds_lock(indexer, assert_locked_during):
-    assert_locked_during(rhpmod.WGS84_003, "centroids")
+    assert_locked_during(rhpmod.WGS84_003_OGC, "centroids")
     indexer.cells_to_points(["Q333"])
 
 
 def test_cells_to_polygons_holds_lock(indexer, assert_locked_during):
-    assert_locked_during(rhpmod.WGS84_003, "boundary_array")
+    assert_locked_during(rhpmod.WGS84_003_OGC, "boundary_array")
     indexer.cells_to_polygons(["Q333"])
 
 
