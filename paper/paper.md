@@ -31,7 +31,7 @@ bibliography: paper.bib
 
 A discrete global grid system (DGGS) divides the Earth's surface into a hierarchy of cells, each with a unique identifier [@sahr2003; @ogc2021]. Once two datasets are expressed on the same grid, combining them no longer needs geometry: it is a table join on the cell identifier. Getting data onto a grid is hard because real datasets are large, come as rasters (images, elevation models) or vectors (points, lines, polygons), and each grid system has its own library.
 
-`raster2dggs` [@raster2dggs] and `vector2dggs` [@vector2dggs] are command-line tools for this conversion. Each reads any raster or vector source GDAL [@gdal] can open and writes a Parquet [@parquet] dataset with one row per cell at a chosen resolution. Both support H3 [@h3], S2 [@s2], rHEALPix [@gibb2016], A5 [@a5], Geohash and seventeen further grids through DGGAL [@dggal], all through one interface; `raster2dggs` adds Maidenhead. Both process inputs larger than memory, in parallel.
+`raster2dggs` [@raster2dggs] and `vector2dggs` [@vector2dggs] are command-line tools for this conversion. Each reads any raster or vector source GDAL [@gdal] can open and writes a Parquet [@parquet] dataset with one row per cell at a chosen resolution. Both support H3 [@h3], S2 [@s2], rHEALPix [@gibb2016], A5 [@a5], Geohash [@geohash] and seventeen further grids through DGGAL [@dggal], all through one interface; `raster2dggs` adds Maidenhead [@maidenhead]. Both process inputs larger than memory, in parallel.
 
 # Statement of need
 
