@@ -378,7 +378,7 @@ raster2dggs h3 input.tif output/ -r 8 --overlay histogram --hist-width 10 --hist
 GDAL_CACHEMAX=512 raster2dggs h3 input.tif output/ -r 8 --overlay weighted
 ```
 
-The value is the *total* cache in megabytes, shared out equally between the worker processes (each has its own), with a floor of 64 MB per worker. Unset, the total is GDAL's own default of 5% of physical RAM. For large rasters or high DGGS resolutions where each window covers many cells, a larger cache can significantly reduce processing time.
+The value is the *total* cache in megabytes, shared out equally between the worker processes (each has its own), with a floor of 64 MB per worker. Unset, the total is GDAL's own default of 5% of RAM, where RAM is the cgroup memory limit (a container's, or a job scheduler's allocation) when that is smaller than the machine's. For large rasters or high DGGS resolutions where each window covers many cells, a larger cache can significantly reduce processing time.
 
 **Internal tiling.** raster2dggs reads the raster one window at a time, for every mode — `--point`, `--sample`, and `--overlay` alike. Windows follow the file's own blocks; a GeoTIFF stored as *strips* (one full-width block a row or a few rows tall, typical of exports made without explicit tiling options) has its strips stacked into windows of about 512 × 512 pixels, so it costs about as many windows as a tiled file of the same size. Tiling still matters for remote inputs, where a cloud-optimised GeoTIFF lets each window be fetched as a few range requests. Check with `gdalinfo input.tif | grep Block=`; a block height of 1 means strips.
 
