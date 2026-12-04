@@ -1193,9 +1193,50 @@ def _total_ram_bytes() -> int | None:
     return None
 
 
+def _cgroup_memory_limit_bytes(
+    cgroup_root: str = "/sys/fs/cgroup", proc_cgroup: str = "/proc/self/cgroup"
+) -> int | None:
+    """The tightest memory limit on this process's cgroup or any of its
+    ancestors; None when no level sets one or there is no cgroup filesystem.
+
+    A container or job scheduler puts its limit on an ancestor of the cgroup
+    the process actually runs in, so every level up to the root is read. A v1
+    hierarchy reports "no limit" as a huge number rather than a word, which the
+    caller's min() with physical RAM makes harmless."""
+    try:
+        lines = Path(proc_cgroup).read_text().splitlines()
+    except OSError:
+        return None
+    limits = []
+    for line in lines:
+        fields = line.split(":", 2)  # hierarchy id, controllers, cgroup path
+        if len(fields) != 3:
+            continue
+        controllers, rel = fields[1], fields[2]
+        if controllers == "":
+            controller_dir, leaf = "", "memory.max"  # v2
+        elif "memory" in controllers.split(","):
+            controller_dir, leaf = "memory", "memory.limit_in_bytes"  # v1
+        else:
+            continue
+        own = Path(cgroup_root, controller_dir, rel.lstrip("/"))
+        top = Path(cgroup_root, controller_dir)
+        for level in (own, *own.parents):
+            try:
+                value = (level / leaf).read_text().strip()
+            except OSError:
+                value = ""
+            if value.isdigit():
+                limits.append(int(value))
+            if level == top:
+                break
+    return min(limits) if limits else None
+
+
 def _gdal_cache_budget_mb() -> int:
     """Total block cache to share between workers: a user-set GDAL_CACHEMAX if
-    present, otherwise GDAL's own single-process default (5% of physical RAM).
+    present, otherwise GDAL's own single-process default of 5% of RAM, where
+    RAM is the cgroup memory limit when that is below the machine's.
 
     Computed here rather than asked of GDAL so that the osgeo bindings are not
     a runtime dependency (raster I/O goes through rasterio's libgdal, which
@@ -1204,6 +1245,9 @@ def _gdal_cache_budget_mb() -> int:
     >= 100000. An unparseable value falls back to the default, as each worker's
     libgdal will likewise ignore it."""
     ram = _total_ram_bytes()
+    limit = _cgroup_memory_limit_bytes()
+    if limit is not None:
+        ram = limit if ram is None else min(ram, limit)
     value = os.environ.get("GDAL_CACHEMAX", "").strip()
     if value:
         try:
