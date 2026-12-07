@@ -16,6 +16,6 @@ authors:
 doi: 10.5281/zenodo.24149873
 repository-code: https://github.com/manaakiwhenua/raster2dggs
 url: https://github.com/manaakiwhenua/raster2dggs
-version: "0.20.0"
-date-released: "2026-11-24"
+version: "0.21.0"
+date-released: "2026-12-04"
 license: LGPL-3.0-or-later
